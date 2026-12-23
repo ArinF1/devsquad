@@ -2,7 +2,6 @@ import hashlib
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
-from importlib.util import find_spec
 from pathlib import Path
 
 from langgraph.graph import START, StateGraph
@@ -13,12 +12,11 @@ from devsquad.config.settings import ProviderName, Role, Settings
 from devsquad.errors import SquadError, WorkspaceError
 from devsquad.models.implementation import FileChange
 from devsquad.providers.base import Provider
-from devsquad.providers.claude_code import ClaudeCode
-from devsquad.providers.codex import Codex
-from devsquad.providers.mock import Mock
+from devsquad.providers.diagnostics import check_providers, provider
 from devsquad.tools.testing import execute
 from devsquad.tools.workspace import Workspace, check_text, digest, is_test, safe_child
 
+from .approval import pending_changes, preview, proposal_id
 from .routing import evaluate, route
 from .state import Attempt, Run, Status, Step
 from .storage import Store
@@ -28,16 +26,6 @@ def manifest(files: dict[str, str]) -> dict[str, str]:
     return {
         path: hashlib.sha256(data.encode()).hexdigest() for path, data in files.items()
     }
-
-
-def provider(name: ProviderName, timeout: int) -> Provider:
-    match name:
-        case ProviderName.CODEX:
-            return Codex(timeout)
-        case ProviderName.CLAUDE:
-            return ClaudeCode(timeout)
-        case ProviderName.MOCK:
-            return Mock()
 
 
 class WorkflowRunner:
@@ -58,6 +46,7 @@ class WorkflowRunner:
         settings: Settings,
         override: ProviderName | None = None,
         allow_edits: bool = False,
+        review_changes: bool = False,
     ) -> Run:
         check_text(request)
         with self.store.lock():
@@ -66,6 +55,7 @@ class WorkflowRunner:
                 workflow=settings.workflow,
                 providers=settings.providers(override),
                 allow_edits=allow_edits,
+                review_changes=review_changes,
                 manifest=manifest(self.workspace.snapshot()),
             )
             self.store.save(state)
@@ -74,11 +64,42 @@ class WorkflowRunner:
     def resume(self, run_id: str) -> Run:
         with self.store.lock():
             state = self.store.load(run_id)
-            if state.status in (Status.COMPLETED, Status.HUMAN):
+            if state.status in (
+                Status.COMPLETED,
+                Status.HUMAN,
+                Status.PENDING,
+                Status.REJECTED,
+            ):
                 return state
             state.status = Status.RUNNING
             state.error = None
             return self._run(state)
+
+    def diff(self, run_id: str) -> tuple[str, str]:
+        with self.store.lock():
+            state = self.store.load(run_id)
+            changes = pending_changes(state)
+            files = self.workspace.snapshot()
+            if manifest(files) != state.manifest:
+                raise WorkspaceError("Workspace changed since proposal")
+            self.workspace.validate(changes, state.step == Step.EVALUATE)
+            return proposal_id(state, changes), preview(files, changes)
+
+    def decide(self, run_id: str, code: str, *, approve: bool) -> Run:
+        with self.store.lock():
+            state = self.store.load(run_id)
+            if proposal_id(state, pending_changes(state)) != code:
+                raise WorkspaceError("Proposal ID mismatch. Review the current diff")
+            if approve and manifest(self.workspace.snapshot()) != state.manifest:
+                raise WorkspaceError("Workspace changed since proposal")
+            decision = "approved" if approve else "rejected"
+            state.events.append(
+                f"{datetime.now(UTC).isoformat()} {decision} {state.step} {code}"
+            )
+            state.status = Status.RUNNING if approve else Status.REJECTED
+            state.approved_proposal = code if approve else None
+            self.store.save(state)
+            return self._run(state) if approve else state
 
     def _run(self, state: Run) -> Run:
         clients = {
@@ -111,12 +132,17 @@ class WorkflowRunner:
             graph.add_node(step.value, advance, input_schema=Run)
             graph.add_conditional_edges(step.value, route)
         try:
-            if (
-                Role.QA not in self.overrides
-                and state.providers[Role.QA] != ProviderName.MOCK
-                and find_spec("wasi_python") is None
-            ):
-                raise SquadError("Live QA requires uv run --extra qa devsquad")
+            # Catch a missing downstream CLI before the first billable request.
+            checks = check_providers(
+                {
+                    role: name
+                    for role, name in state.providers.items()
+                    if role not in self.overrides
+                }
+            )
+            errors = [f"{c.name} {c.detail}" for c in checks if not c.available]
+            if errors:
+                raise SquadError(" | ".join(errors))
             # Even a globally configured LangSmith client must not upload repository data.
             with tracing_context(enabled=False):
                 graph.compile().invoke(
@@ -141,7 +167,11 @@ class WorkflowRunner:
 
     def _apply(
         self, state: Run, files: dict[str, str], changes: list[FileChange], qa: bool
-    ) -> None:
+    ) -> bool:
+        if qa:
+            team.qa.require("test_proposal")
+        else:
+            team.developer.require("source_proposal")
         # A crash can leave a subset already written. Only accept the exact staged bytes.
         expected = dict(state.manifest)
         actual = manifest(files)
@@ -153,6 +183,17 @@ class WorkflowRunner:
         updated = files | {edit.path: edit.content for edit in changes}
         if len(updated) > 300 or sum(map(len, updated.values())) > 200000:
             raise WorkspaceError("Proposal exceeds workspace snapshot limit")
+        if state.review_changes and state.approved_proposal != proposal_id(
+            state, changes
+        ):
+            if actual != state.manifest:
+                raise WorkspaceError("Workspace changed since checkpoint")
+            if updated != files:
+                self.workspace.preflight(
+                    changes, files, set(state.owned), state.allow_edits, qa
+                )
+                state.status = Status.PENDING
+                return False
         backup = safe_child(self.store.directory(state.id), "backups")
         self.workspace.apply(
             changes, files, set(state.owned), state.allow_edits, backup, qa
@@ -163,6 +204,8 @@ class WorkflowRunner:
             edit.path for edit in changes if edit.path not in state.manifest
         )
         state.manifest = manifest(updated)
+        state.approved_proposal = None
+        return True
 
     def _step(self, s: Run, clients: dict[Role, Provider]) -> None:
         repo = self.workspace.snapshot()
@@ -210,8 +253,8 @@ class WorkflowRunner:
                 s.step = Step.WRITE
             case Step.WRITE:
                 assert s.implementation
-                self._apply(s, repo, s.implementation.files, False)
-                s.step = Step.INSPECT
+                if self._apply(s, repo, s.implementation.files, False):
+                    s.step = Step.INSPECT
             case Step.INSPECT:
                 self._inspect(s, repo, clients)
                 s.step = Step.EVALUATE
@@ -222,8 +265,8 @@ class WorkflowRunner:
                     s.error = attempt.report.execution_error
                     s.status = Status.FAILED
                     return
-                self._apply(s, repo, attempt.plan.files, True)
-                evaluate(s)
+                if self._apply(s, repo, attempt.plan.files, True):
+                    evaluate(s)
 
     def _inspect(
         self, s: Run, repo: dict[str, str], clients: dict[Role, Provider]
@@ -245,10 +288,10 @@ class WorkflowRunner:
             )
             plan = qa.result()
             verdict = review.result()
-        self.workspace.validate(plan.files, True)
+        team.qa.require("test_proposal")
+        team.qa.require("unittest")
+        self.workspace.preflight(plan.files, repo, set(s.owned), s.allow_edits, qa=True)
         tests = {edit.path: edit.content for edit in plan.files}
-        if any(name in repo and repo[name] != body for name, body in tests.items()):
-            raise WorkspaceError("QA cannot replace an existing test")
         report = execute(
             repo | tests,
             plan,

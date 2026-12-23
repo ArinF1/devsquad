@@ -4,10 +4,12 @@
 
 A run begins in `cli.run`. The user chooses a workspace and optionally a TOML file or one provider for every role. Pydantic Settings resolves provider names and workflow limits. The runner records that selection in a new `Run`. Resuming uses the saved selection.
 
+Before entering the graph, the runner uses the same offline checks as `doctor`. It probes each selected CLI once per check and looks for the optional WASI package when QA uses a live provider. A missing dependency stops the workflow before inference. Each CLI adapter also verifies its restrictions when preparing an individual call.
+
 1. The Product Manager receives only the feature. `Backlog` validates IDs, rejects missing dependencies and cycles, and puts prerequisites first. It chooses the first ready ticket in the original order to keep the result predictable.
 2. The Architect sees all ordered tickets and a filtered repository snapshot. One design covers the backlog.
 3. The Developer sees one ticket, the design, the current snapshot, editable paths and previous QA and review feedback for that ticket. The result is a list of complete file proposals with decisions.
-4. DevSquad saves the proposal, then checks the paths and applies it. A SHA-256 manifest records the expected contents of each visible file.
+4. DevSquad checks the proposed source paths, saves the proposal and checks the write policy. If human review is enabled, a changed batch waits for approval before writing. A SHA-256 manifest records the expected contents of each visible file.
 5. QA and Review each receive a deep copy of the same inspection input, including a digest identifying the whole snapshot. They run in a thread pool with one or two workers. Their only outputs are data. The reviewer can return findings and a verdict. QA can propose new tests.
 6. The runner executes the approved test command against that revision plus the proposed tests. It saves the report, test sources, review, implementation and digest together as an `Attempt`. The evaluation step checks for outside changes before publishing tests and choosing the next step.
 
@@ -23,8 +25,14 @@ stateDiagram-v2
     Product --> Design
     Design --> Build
     Build --> Apply
+    Apply --> AwaitSource: review requested
+    AwaitSource --> Apply: approved
+    AwaitSource --> Rejected: declined
     Apply --> Inspect
     Inspect --> Evaluate
+    Evaluate --> AwaitTests: review requested
+    AwaitTests --> Evaluate: approved
+    AwaitTests --> Rejected: declined
     Evaluate --> Build: feedback and budget left
     Evaluate --> Build: approved and another ticket
     Evaluate --> Human: budget exhausted
@@ -32,21 +40,29 @@ stateDiagram-v2
     Evaluate --> Failed: runner unavailable
 ```
 
-Any step can also fail or be interrupted. A successful assessment requires a passing execution with no skipped cases or outstanding QA bugs and an approving review. The first attempt has cycle zero. With three revisions a ticket gets at most four inspections. The counter resets on the next ticket. A blocked prerequisite prevents dependent work from starting.
+The two waiting states represent `AWAITING_APPROVAL` at different write steps. Any step can also fail or be interrupted. A successful assessment requires a passing execution with no skipped cases or outstanding QA bugs and an approving review. The first attempt has cycle zero. With three revisions a ticket gets up to four assessed attempts. Resuming after a test runner error can repeat an inspection within the same cycle. The counter resets on the next ticket. A blocked prerequisite prevents dependent work from starting.
 
 ## Checkpoints and recovery
 
 `state.json` is authoritative. It stores the request, provider choices, workflow, ordered tickets, ticket index, revision counter, next step, manifest, owned paths, previous attempts, events and any current error. Separate artifacts expose the latest outputs for inspection. Files use temporary writes and atomic replacement. A workspace lock prevents simultaneous DevSquad writers.
 
-Proposals are checkpointed before applying them. On recovery an already-written file is accepted only if it matches the proposal exactly. Other snapshot drift stops the run. The whole batch is not one filesystem transaction. A crash may leave some files written, and an interrupted provider call may need to run again. Restore the expected working tree or start a fresh run after manually reconciling changes. Completed and human-review runs remain terminal.
+Proposals are checkpointed before applying them. On recovery an already-written file is accepted only if it matches the proposal exactly. Other snapshot drift stops the run. The whole batch is not one filesystem transaction. A crash may leave some files written, and an interrupted provider call may need to run again. Restore the expected working tree or start a fresh run after manually reconciling changes. Completed, rejected and revision-exhausted runs remain terminal. Pending decisions require `approve` or `reject`.
 
-Only resume checkpoints you created and trust. Local validation checks structure and paths but does not authenticate the author of a checkpoint. Treat the artifacts like source code, including the saved prompts, proposals and backups.
+Only resume checkpoints you created and trust. Local validation checks structure and paths but does not authenticate the author of a checkpoint. Treat the saved request, proposals, test diagnostics and backups like source code.
+
+## Human review of proposed files
+
+With `--review-changes`, the source and test writers check workspace permissions and pause on a nonempty change. The graph exits with `AWAITING_APPROVAL` and keeps its current write step. A separate CLI process can read that checkpoint and generate a unified diff without contacting any provider.
+
+The proposal ID depends on the run, ticket index, revision, step, expected workspace manifest and exact file proposals. The approval command checks the ID and workspace under the writer lock. It records the decision before continuing so interrupted writes can be replayed. A completed write clears that approval. A stale ID cannot approve a later batch. IDs detect accidental mismatches and provide no authentication against someone who controls local state.
+
+Rejection ends the run without rolling back earlier batches. The human decision concerns publishing files to the workspace. The independent reviewer still evaluates technical quality. Neither approval authorizes a Git merge or deployment.
 
 ## Providers and boundaries
 
 `Provider.generate(Request) -> str` is the integration point. The request contains a Markdown role prompt, typed input and a JSON Schema. Each response must pass strict Pydantic validation, including rejection of unknown fields. Only timeouts and invalid structured responses qualify for bounded retries. The CLI adapters start an ephemeral process in a temporary directory, pass input over stdin, and suppress raw provider diagnostics. Tool flags are checked before model calls.
 
-A permission declaration describes a role. Actual enforcement comes from the restricted provider process, the response type and the host code that consumes it. Only a developer proposal reaches the source writer. QA can add tests under `tests/`. No agent chooses a shell command. The reviewer has no write path.
+DevSquad checks role permissions before supplying a repository snapshot, executing tests or applying proposals. The restricted provider process, response type and workspace rules enforce additional boundaries. Only a developer proposal reaches the source writer. QA can add new `tests/test_*.py` files. It cannot replace earlier tests, even ones created in this run. No agent chooses a shell command. The reviewer has no write path.
 
 Live QA mounts a temporary copy of visible Python sources read-only at `/project` inside WASI. A fixed Python unittest harness collects assertions, errors, skipped tests and counts. The host computes the outcome. Missing infrastructure or malformed results fail closed. There is no host interpreter fallback for generated code. Offline QA verifies that the two demo files match bundled constants and runs only those constants with an isolated Python subprocess.
 
@@ -54,4 +70,4 @@ Live QA mounts a temporary copy of visible Python sources read-only at `/project
 
 **Add a role** by defining its input and result models, adding a value to `Role`, writing its Markdown prompt and declaring an `Agent` in `agents/team.py`. Add a step and routing rule, decide which data goes into the checkpoint and implement only the necessary host operation. Update the mock, configuration example and integration tests. Consider compatibility with old run files when changing required fields.
 
-**Add a provider** by implementing `generate`, registering a `ProviderName` and extending the factory in `orchestration/graph.py`. For another CLI, subclass `CLIProvider`, implement capability checks and construct a fixed argument list. Verify its tool restrictions before exposing it. Test invalid JSON, unavailable credentials, timeouts, cancellation and prohibited flags. Agents and stored domain models stay independent of the vendor.
+**Add a provider** by implementing `generate`, registering a `ProviderName` and extending the factory in `providers/diagnostics.py`. For another CLI, subclass `CLIProvider`, implement capability checks and construct a fixed argument list. Verify its tool restrictions before exposing it. Test invalid JSON, unavailable credentials, timeouts, cancellation and prohibited flags. Agents and stored domain models stay independent of the vendor.

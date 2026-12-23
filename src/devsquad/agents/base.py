@@ -4,7 +4,7 @@ from importlib.resources import files
 from pydantic import ValidationError
 
 from devsquad.config.settings import Role
-from devsquad.errors import RetryableError
+from devsquad.errors import RetryableError, WorkspaceError
 from devsquad.models.base import Model
 from devsquad.providers.base import Provider, Request
 from devsquad.tools.workspace import check_data
@@ -17,7 +17,13 @@ class Agent[Input: Model, Output: Model]:
     output_type: type[Output]
     permissions: tuple[str, ...]
 
+    def require(self, permission: str) -> None:
+        if permission not in self.permissions:
+            raise WorkspaceError(f"{self.role} lacks permission for {permission}")
+
     def run(self, context: Input, provider: Provider, retries: int) -> Output:
+        if "repository" in self.input_type.model_fields:
+            self.require("snapshot")
         request = Request(
             role=self.role,
             instructions=files("devsquad.prompts")

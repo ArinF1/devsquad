@@ -2,7 +2,7 @@
 
 DevSquad is a local, model-agnostic development team for small Python projects. Describe a feature and five agents turn it into ordered tickets, a design, source changes, automated tests and a review. You can inspect each decision in local files and resume interrupted work.
 
-**Phase 1** includes a standalone CLI, an offline demo and adapters for Codex CLI and Claude Code. Live providers can send the selected source snapshot to their services and may incur charges. DevSquad never pushes, merges or deploys.
+The standalone CLI includes an offline demo, provider diagnostics, optional approval before file writes, and adapters for Codex CLI and Claude Code. Live providers can send the selected source snapshot to their services and may incur charges. DevSquad never pushes, merges or deploys.
 
 ## Quick start
 
@@ -33,26 +33,31 @@ qa_and_review | ticket 1 | revision 0
 evaluate | ticket 1 | revision 0
 COMPLETED
 DEMO-1  DONE  Double an integer (simulation)
-DEMO-1 revision 0 | QA PASSED | 2 passed, 0 failed, 0 errors, 0 skipped | APPROVED
+DEMO-1 revision 0 | QA PASSED | 2 passed, 0 failed, 0 errors, 0 skipped | Code review APPROVED
 ```
 
 ## How the team works
 
 ```mermaid
 flowchart TD
-    A[Feature request] --> P[Product Manager]
+    A[Feature request] --> B{Required tools available?}
+    B -->|Yes| P[Product Manager]
+    B -->|No| F[FAILED]
     P --> S[Software Architect]
     S --> D[Backend Developer]
-    D --> V[Validate and apply source proposal]
+    D --> V[Validate source and check optional approval]
+    V -->|Rejected| X[REJECTED]
     V --> Q[QA Engineer]
     V --> R[Read-only Code Reviewer]
-    Q --> E{Evaluate}
-    R --> E
+    Q --> T[Check results and optional test approval]
+    R --> T
+    T -->|Rejected| X
+    T -->|Execution unavailable| F
+    T --> E{Evaluate}
     E -->|Accepted, more tickets| D
     E -->|Feedback, budget left| D
     E -->|All accepted| C[COMPLETED]
     E -->|Revisions exhausted| H[HUMAN_REVIEW_REQUIRED]
-    E -->|Execution unavailable| F[FAILED]
 ```
 
 | Role | Responsibility |
@@ -65,11 +70,39 @@ flowchart TD
 
 LangGraph routes the workflow. Pydantic validates the data exchanged between agents. Inspect [.devsquad artifacts](docs/architecture.md#checkpoints-and-recovery) for ticket JSON, architecture Markdown, file proposals, reports, prior attempts and the execution log.
 
+## Check providers offline
+
+```powershell
+uv run devsquad doctor --json
+uv run --extra qa devsquad doctor --provider codex
+uv run --extra qa devsquad doctor --config examples/providers.toml --json
+```
+
+With no selection, `doctor` inventories optional tools and exits successfully even when a tool is missing. Supply a provider or TOML file to check the tools required by that selection and return exit code 1 if any are unavailable. A live QA role also requires the WASI runtime. The workflow performs these checks before calling agents. The checks inspect CLI versions, flags and features without sending prompts or checking authentication.
+
+## Review file changes before writing
+
+Use a **fresh** copy of the demo so there are changes to review.
+
+```powershell
+$review = Join-Path $env:TEMP ("devsquad-review-" + [guid]::NewGuid())
+Copy-Item -Recurse examples/demo $review
+uv run devsquad run "Double an integer" --mock --review-changes -w $review
+$run = Read-Host "Run ID from the summary"
+uv run devsquad diff $run -w $review
+$proposal = Read-Host "Proposal ID from the diff"
+uv run devsquad approve $run $proposal -w $review
+```
+
+Repeat the last three commands for each new proposal. To decline a batch, run `uv run devsquad reject $run $proposal -w $review` instead of approving. Rejection stops this run and keeps earlier approved files. A proposal covers one source or test batch. No files in the batch are written until approved. Tests can run in isolation before their files are published. Runtime artifacts are saved throughout.
+
+`AWAITING_APPROVAL` has exit code 3. `resume` cannot bypass a pending decision. Approval continues the workflow and may make paid calls if you selected live providers. Existing source still requires `--allow-edits`.
+
 ## Use live providers
 
 Choose a small, clean, secret-free workspace you are authorized to share. Install and authenticate your chosen CLI using its normal sign-in flow. The adapters reuse CLI authentication. Run `doctor` to check availability and required flags. It performs no inference and does not test authentication.
 
-The following examples make live calls. Choose one and replace the workspace path with an existing directory.
+Replace the workspace path with an existing directory. The diagnostic command is offline. Choose one of the three `run` commands to make live calls.
 
 ```powershell
 $project = "C:\projects\example-project"
@@ -107,15 +140,27 @@ retries = 1
 
 `--mock` or `--provider` overrides every role. Explicit TOML values take precedence over environment settings such as `DEVSQUAD_WORKFLOW__MAX_REVISION_CYCLES`. Unspecified providers default to `mock`. Use a real provider for every role in live runs. A run containing a mock is labeled as a simulation.
 
+`require_human_merge_approval` accepts only `true`. DevSquad has no merge command. Use `--review-changes` to control local writes independently.
+
 ### Inspect or resume
 
 ```powershell
 uv run devsquad history -w $project
-uv run devsquad status --run-id <run-id> -w $project
-uv run --extra qa devsquad resume <run-id> -w $project
+$run = Read-Host "Run ID from history"
+uv run devsquad status --run-id $run -w $project
+uv run --extra qa devsquad resume $run -w $project
 ```
 
-Replace `<run-id>` with the ID from history. Only resume trusted local runs. They reuse their stored providers and edit permissions. A repeated live call may cost money. A completed run exits with 0, human review with 2 and a failed or interrupted run with 1.
+Only resume trusted local runs. They reuse their stored providers and edit permissions. A repeated live call may cost money. For live QA, keep `--extra qa` on `approve` and `resume` as well as `run`.
+
+| Workflow result | Exit code | Next action |
+| --- | --- | --- |
+| `COMPLETED` | 0 | Review the generated files and reports. |
+| `FAILED` or `INTERRUPTED` | 1 | Resolve the cause and resume the saved run. |
+| `HUMAN_REVIEW_REQUIRED` | 2 | The revision budget is exhausted. Inspect the final attempt. |
+| `AWAITING_APPROVAL` | 3 | Inspect the diff, then approve or reject the batch. |
+
+A successful `reject` command exits with 0 and marks the run `REJECTED`. Resuming a rejected run leaves it stopped and exits with 1.
 
 ## Scope and limitations
 
@@ -129,6 +174,6 @@ Replace `<run-id>` with the ID from history. Only resume trusted local runs. The
 
 Read the [architecture walkthrough](docs/architecture.md) and [development guide](docs/development.md). For a contribution, reproduce the issue with a deterministic test, implement the smallest change that solves it, run pytest, Ruff and mypy, and include the results in your pull request.
 
-**Roadmap** for Phase 2 starts with opt-in live provider compatibility checks, human inspection of proposed changes, stronger test evidence and larger repository context selection. MCP access, Jira and GitHub integrations are future work.
+**Roadmap** includes reproducible offline agent benchmarks, opt-in live provider validation, stronger test evidence and larger repository context selection. MCP access, Jira and GitHub integrations are future work.
 
 [MIT license](LICENSE)

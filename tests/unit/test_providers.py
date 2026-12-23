@@ -7,7 +7,7 @@ from devsquad.providers import claude_code, codex, process
 
 
 def test_missing(monkeypatch):
-    monkeypatch.setattr(process.shutil, "which", lambda *a, **kw: None)
+    monkeypatch.setattr(process.shutil, "which", lambda *_args, **_kwargs: None)
     with pytest.raises(ProviderError, match="missing"):
         codex.Codex(10).probe()
 
@@ -45,7 +45,7 @@ def test_no_unsafe_fallback(tmp_path, monkeypatch):
         (codex, codex.Codex(1)),
         (claude_code, claude_code.ClaudeCode(1)),
     ]:
-        monkeypatch.setattr(module, "invoke", lambda *a: "--help")
+        monkeypatch.setattr(module, "invoke", lambda *_: "--help")
         with pytest.raises(ProviderError, match="restrictions"):
             cli.command("fake", tmp_path)
 
@@ -63,7 +63,7 @@ def test_tool_restrictions(tmp_path, monkeypatch):
     monkeypatch.setattr(
         claude_code,
         "invoke",
-        lambda *a: (
+        lambda *_: (
             "--restricted --strict-mcp-config --no-session-persistence --disable-slash-commands --tools --disallowedTools --permission-mode --output-format"
         ),
     )

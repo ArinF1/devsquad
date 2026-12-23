@@ -63,3 +63,21 @@ def test_all_edits_checked_before_writes(tmp_path):
     assert (tmp_path / "main.py").read_text() == "old"
     ws.apply(edits, ws.snapshot(), set(), True, tmp_path / "backup", False)
     assert (tmp_path / "backup" / "main.py.bak").read_text() == "old"
+
+
+def test_qa_can_replay_but_cannot_replace_its_own_tests(tmp_path):
+    ws = Workspace(tmp_path)
+    path = "tests/test_demo_1_boundary.py"
+    original = FileChange(path=path, content="assert 1 + 1 == 2\n")
+    ws.apply([original], {}, set(), False, tmp_path / "backup", True)
+    ws.apply([original], ws.snapshot(), {path}, True, tmp_path / "backup", True)
+    with pytest.raises(WorkspaceError, match="QA cannot replace"):
+        ws.apply(
+            [FileChange(path=path, content="pass")],
+            ws.snapshot(),
+            {path},
+            True,
+            tmp_path / "backup",
+            True,
+        )
+    assert (tmp_path / path).read_text() == original.content

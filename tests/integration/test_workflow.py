@@ -135,7 +135,7 @@ def test_same_revision_parallel_independent_inputs(tmp_path):
 )
 def test_persistence_recovery(tmp_path, error):
     class Broken:
-        def generate(self, request):
+        def generate(self, _request):
             raise error
 
     state = WorkflowRunner(tmp_path, {Role.REVIEW: Broken()}).start("demo", Settings())
@@ -150,7 +150,7 @@ def test_persistence_recovery(tmp_path, error):
 
 def test_resume_rejects_external_changes(tmp_path):
     class Stop:
-        def generate(self, request):
+        def generate(self, _request):
             raise KeyboardInterrupt
 
     state = WorkflowRunner(tmp_path, {Role.QA: Stop()}).start("demo", Settings())

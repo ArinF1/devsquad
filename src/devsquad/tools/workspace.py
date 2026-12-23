@@ -62,11 +62,7 @@ def safe_child(root: Path, relative: str) -> Path:
         ):
             raise WorkspaceError("Unsafe path")
         path /= part
-        if (
-            path.is_symlink()
-            or path.is_junction()
-            or (path != root and (path / ".git").exists())
-        ):
+        if path.is_symlink() or path.is_junction() or (path / ".git").exists():
             raise WorkspaceError("Linked paths and nested repositories are forbidden")
         if path.is_file() and path.stat().st_nlink != 1:
             raise WorkspaceError("Hard links are forbidden")
@@ -171,6 +167,28 @@ class Workspace:
                 raise WorkspaceError("Proposed file too large")
             seen.add(name.lower())
 
+    def preflight(
+        self,
+        changes: list[FileChange],
+        before: dict[str, str],
+        owned: set[str],
+        allow_edits: bool,
+        qa: bool,
+    ) -> None:
+        self.validate(changes, qa)
+        for edit in changes:
+            target = safe_child(self.root, edit.path)
+            if target.exists() and edit.path not in before:
+                raise WorkspaceError("Refusing to overwrite an excluded file")
+            if edit.path not in before or before[edit.path] == edit.content:
+                continue
+            if qa:
+                raise WorkspaceError("QA cannot replace an existing test")
+            if edit.path not in owned and not allow_edits:
+                raise WorkspaceError(
+                    "Existing files protected. Use --allow-edits for source edits"
+                )
+
     def apply(
         self,
         changes: list[FileChange],
@@ -180,21 +198,8 @@ class Workspace:
         backup: Path,
         qa: bool,
     ) -> None:
-        """Preflight every change. Replaying a partially applied batch is idempotent."""
-        self.validate(changes, qa)
-        for edit in changes:
-            target = safe_child(self.root, edit.path)
-            if target.exists() and edit.path not in before:
-                raise WorkspaceError("Refusing to overwrite an excluded file")
-            if (
-                edit.path in before
-                and before[edit.path] != edit.content
-                and edit.path not in owned
-                and (qa or not allow_edits)
-            ):
-                raise WorkspaceError(
-                    "Existing files protected. Use --allow-edits for source edits"
-                )
+        """Check the entire batch again immediately before writing."""
+        self.preflight(changes, before, owned, allow_edits, qa)
         for edit in changes:
             target = safe_child(self.root, edit.path)
             previous = before.get(edit.path)

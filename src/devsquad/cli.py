@@ -1,7 +1,7 @@
+import json
 import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager
-from importlib.util import find_spec
 from pathlib import Path
 from typing import Annotated
 
@@ -13,10 +13,9 @@ from rich.table import Table
 from devsquad.config.settings import ProviderName, Settings
 from devsquad.errors import SquadError
 from devsquad.orchestration.graph import WorkflowRunner
-from devsquad.orchestration.state import Run, Status
+from devsquad.orchestration.state import Run, Status, Step
 from devsquad.orchestration.storage import Store
-from devsquad.providers.claude_code import ClaudeCode
-from devsquad.providers.codex import Codex
+from devsquad.providers.diagnostics import check_providers
 from devsquad.tools.workspace import Workspace
 
 app = typer.Typer(
@@ -65,7 +64,7 @@ def summary(state: Run) -> None:
         console.print(
             f"{attempt.ticket} revision {attempt.cycle} | QA {report.outcome} | "
             f"{report.passed} passed, {len(report.failures)} failed, {len(report.errors)} errors, "
-            f"{len(report.skipped)} skipped | {attempt.review.verdict}"
+            f"{len(report.skipped)} skipped | Code review {attempt.review.verdict}"
         )
         for issue in report.failures + report.errors + report.skipped + report.bugs:
             console.print(issue)
@@ -75,11 +74,17 @@ def summary(state: Run) -> None:
             )
     if state.error:
         console.print(state.error, style="red")
+    if state.status == Status.PENDING:
+        batch = "source" if state.step == Step.WRITE else "test"
+        console.print(f"Waiting for your approval to write {batch} files.")
+        console.print(f"Preview in this workspace with devsquad diff {state.id}")
     console.print(f"Artifacts in .devsquad/runs/{state.id}")
 
 
 def finish(state: Run) -> None:
     summary(state)
+    if state.status == Status.PENDING:
+        raise typer.Exit(3)
     if state.status != Status.COMPLETED:
         raise typer.Exit(2 if state.status == Status.HUMAN else 1)
 
@@ -92,22 +97,43 @@ def init(workspace: Project = Path(".")) -> None:
         console.print("Initialized .devsquad")
 
 
-@app.command()
-def doctor() -> None:
-    """Check optional integrations without calling models."""
-    console.print("mock available")
-    console.print(
-        "WASI QA",
-        "installed" if find_spec("wasi_python") else "missing (uv sync --extra qa)",
+def load_settings(config: Path | None) -> Settings:
+    return (
+        Settings(**tomllib.loads(config.read_text(encoding="utf-8")))
+        if config
+        else Settings()
     )
-    for cli in (Codex(10), ClaudeCode(10)):
-        try:
-            cli.probe()
-            console.print(
-                cli.name, "required flags available (authentication untested)"
+
+
+@app.command()
+def doctor(
+    provider: ProviderName | None = None,
+    config: Path | None = None,
+    json_output: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Inventory tools offline, or require the tools selected by --provider or --config."""
+    with handle_errors():
+        selected = config is not None or provider is not None
+        checks = check_providers(
+            load_settings(config).providers(provider) if selected else None
+        )
+        if json_output:
+            typer.echo(
+                json.dumps(
+                    {"mode": "offline", "checks": [c.model_dump() for c in checks]}
+                )
             )
-        except SquadError as exc:
-            console.print(cli.name, str(exc))
+        else:
+            console.print("Offline checks | authentication and inference untested")
+            for check in checks:
+                console.print(
+                    check.name,
+                    check.detail,
+                    check.version or "",
+                    style="green" if check.available else "yellow",
+                )
+        if selected and any(not c.available for c in checks):
+            raise typer.Exit(1)
 
 
 @app.command()
@@ -118,16 +144,19 @@ def run(
     mock: bool = False,
     config: Path | None = None,
     allow_edits: bool = False,
+    review_changes: Annotated[
+        bool,
+        typer.Option(
+            "--review-changes",
+            help="Pause before each source or test write for human approval.",
+        ),
+    ] = False,
 ) -> None:
     """Run a feature. Default to the offline doubling demo."""
     if mock and provider:
         raise typer.BadParameter("Choose --mock or --provider")
     with handle_errors():
-        settings = (
-            Settings(**tomllib.loads(config.read_text(encoding="utf-8")))
-            if config
-            else Settings()
-        )
+        settings = load_settings(config)
         override = ProviderName.MOCK if mock else provider
         providers = settings.providers(override)
         if ProviderName.MOCK in providers.values():
@@ -135,7 +164,31 @@ def run(
                 "SIMULATION | mock roles use the fixed double() demo", style="yellow"
             )
         runner = WorkflowRunner(workspace, progress=console.print)
-        finish(runner.start(request, settings, override, allow_edits))
+        finish(runner.start(request, settings, override, allow_edits, review_changes))
+
+
+@app.command()
+def diff(run_id: str, workspace: Project = Path(".")) -> None:
+    """Preview a pending batch and print its proposal ID without applying it."""
+    with handle_errors():
+        code, patch = WorkflowRunner(workspace).diff(run_id)
+        typer.echo(patch, nl=False)
+        typer.echo(f"Proposal ID {code}")
+
+
+@app.command()
+def approve(run_id: str, proposal_id: str, workspace: Project = Path(".")) -> None:
+    """Apply the reviewed batch and continue with the run's saved providers."""
+    with handle_errors():
+        runner = WorkflowRunner(workspace, progress=console.print)
+        finish(runner.decide(run_id, proposal_id, approve=True))
+
+
+@app.command()
+def reject(run_id: str, proposal_id: str, workspace: Project = Path(".")) -> None:
+    """Stop the run, preserving previously approved changes."""
+    with handle_errors():
+        summary(WorkflowRunner(workspace).decide(run_id, proposal_id, approve=False))
 
 
 @app.command()
