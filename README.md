@@ -1,2 +1,134 @@
-# devsquad
-Multi agent software development system, automating software dev lifecycle through specilized agents.
+# DevSquad
+
+DevSquad is a local, model-agnostic development team for small Python projects. Describe a feature and five agents turn it into ordered tickets, a design, source changes, automated tests and a review. You can inspect each decision in local files and resume interrupted work.
+
+**Phase 1** includes a standalone CLI, an offline demo and adapters for Codex CLI and Claude Code. Live providers can send the selected source snapshot to their services and may incur charges. DevSquad never pushes, merges or deploys.
+
+## Quick start
+
+Install Python 3.12+ and [uv](https://docs.astral.sh/uv/). In PowerShell, run the following from the repository root. The example creates a fresh disposable project.
+
+```powershell
+uv sync
+uv run devsquad doctor
+$demo = Join-Path $env:TEMP ("devsquad-" + [guid]::NewGuid())
+Copy-Item -Recurse examples/demo $demo
+uv run devsquad init --workspace $demo
+uv run devsquad run "Double an integer" --mock --workspace $demo
+uv run devsquad status -w $demo
+uv run devsquad history -w $demo
+```
+
+Mock mode needs no AI tools, keys or paid services. It always implements the same doubling example, regardless of the request. It writes `squad_demo.py` and `tests/test_squad_demo.py` in the copy. QA checks their contents against the bundled demo and runs two real unit tests. Planning, implementation choices and review are simulated.
+
+Example output, abbreviated
+
+```text
+SIMULATION | mock roles use the fixed double() demo
+product_manager | ticket 1 | revision 0
+architect | ticket 1 | revision 0
+backend_developer | ticket 1 | revision 0
+apply_source | ticket 1 | revision 0
+qa_and_review | ticket 1 | revision 0
+evaluate | ticket 1 | revision 0
+COMPLETED
+DEMO-1  DONE  Double an integer (simulation)
+DEMO-1 revision 0 | QA PASSED | 2 passed, 0 failed, 0 errors, 0 skipped | APPROVED
+```
+
+## How the team works
+
+```mermaid
+flowchart TD
+    A[Feature request] --> P[Product Manager]
+    P --> S[Software Architect]
+    S --> D[Backend Developer]
+    D --> V[Validate and apply source proposal]
+    V --> Q[QA Engineer]
+    V --> R[Read-only Code Reviewer]
+    Q --> E{Evaluate}
+    R --> E
+    E -->|Accepted, more tickets| D
+    E -->|Feedback, budget left| D
+    E -->|All accepted| C[COMPLETED]
+    E -->|Revisions exhausted| H[HUMAN_REVIEW_REQUIRED]
+    E -->|Execution unavailable| F[FAILED]
+```
+
+| Role | Responsibility |
+| --- | --- |
+| Product Manager | Define user stories, priorities, acceptance criteria and dependencies. |
+| Software Architect | Design components, APIs, storage and implementation steps. Explain trade-offs. |
+| Backend Developer | Inspect the supplied snapshot, propose Python files and address consolidated feedback. |
+| QA Engineer | Write unittest cases, identify bugs and map tests to criteria. DevSquad executes them. |
+| Code Reviewer | Inspect the same revision independently and report actionable findings by severity and location. |
+
+LangGraph routes the workflow. Pydantic validates the data exchanged between agents. Inspect [.devsquad artifacts](docs/architecture.md#checkpoints-and-recovery) for ticket JSON, architecture Markdown, file proposals, reports, prior attempts and the execution log.
+
+## Use live providers
+
+Choose a small, clean, secret-free workspace you are authorized to share. Install and authenticate your chosen CLI using its normal sign-in flow. The adapters reuse CLI authentication. Run `doctor` to check availability and required flags. It performs no inference and does not test authentication.
+
+The following examples make live calls. Choose one and replace the workspace path with an existing directory.
+
+```powershell
+$project = "C:\projects\example-project"
+uv run --extra qa devsquad doctor
+uv run --extra qa devsquad run "Build a task list module" --provider codex -w $project
+uv run --extra qa devsquad run "Build a task list module" --provider claude_code -w $project
+uv run --extra qa devsquad run "Build a task list module" --config examples/providers.toml -w $project
+```
+
+Source creation is enabled by default. Add `--allow-edits` to permit replacing existing visible Python source files. DevSquad saves originals under the run's `backups/` directory. Review every diff before running generated code on your host.
+
+### Configuration
+
+Pass a trusted TOML file explicitly with `--config`. [The example](examples/providers.toml) assigns all five roles.
+
+```toml
+[agents.product_manager]
+provider = "claude_code"
+[agents.architect]
+provider = "claude_code"
+[agents.backend_developer]
+provider = "codex"
+[agents.qa_engineer]
+provider = "codex"
+[agents.code_reviewer]
+provider = "claude_code"
+
+[workflow]
+max_revision_cycles = 3
+parallel_reviews = true
+require_human_merge_approval = true
+timeout_seconds = 180
+retries = 1
+```
+
+`--mock` or `--provider` overrides every role. Explicit TOML values take precedence over environment settings such as `DEVSQUAD_WORKFLOW__MAX_REVISION_CYCLES`. Unspecified providers default to `mock`. Use a real provider for every role in live runs. A run containing a mock is labeled as a simulation.
+
+### Inspect or resume
+
+```powershell
+uv run devsquad history -w $project
+uv run devsquad status --run-id <run-id> -w $project
+uv run --extra qa devsquad resume <run-id> -w $project
+```
+
+Replace `<run-id>` with the ID from history. Only resume trusted local runs. They reuse their stored providers and edit permissions. A repeated live call may cost money. A completed run exits with 0, human review with 2 and a failed or interrupted run with 1.
+
+## Scope and limitations
+
+- The snapshot includes eligible UTF-8 Python files, README.md and pyproject.toml. It omits hidden folders, common dependency directories, linked files, nested repositories, sensitive names and apparent secrets. Limits are 300 files, 200,000 total characters and 60,000 bytes per file. Secret detection is heuristic. Keep credentials and confidential data outside the workspace and request.
+- Providers receive filtered data over stdin. DevSquad requires restricted CLI modes and applies validated proposals itself. A current native executable is required on Windows. CLI flags vary by release. Live calls have not been verified against paid services.
+- Live QA uses the optional [WASI Python runtime](https://pypi.org/project/wasi-python/) with a read-only project copy. It discovers `tests/test_*.py` with unittest. Host dependencies, external services and custom shell commands are unavailable. Skips and empty suites cannot certify a feature. Generated tests can still be incomplete or misleading.
+- Use one writer per workspace. Checkpoints detect changes in visible files. Keep normal backups or source control. The local tool assumes a trusted installation, local user and saved state. It cannot protect against a hostile process racing filesystem operations.
+- DevSquad stores artifacts locally in `.devsquad/runs/<run-id>/`. They may contain proprietary source. Git ignores them. There is no remote integration or automatic merge.
+
+## Learn and contribute
+
+Read the [architecture walkthrough](docs/architecture.md) and [development guide](docs/development.md). For a contribution, reproduce the issue with a deterministic test, implement the smallest change that solves it, run pytest, Ruff and mypy, and include the results in your pull request.
+
+**Roadmap** for Phase 2 starts with opt-in live provider compatibility checks, human inspection of proposed changes, stronger test evidence and larger repository context selection. MCP access, Jira and GitHub integrations are future work.
+
+[MIT license](LICENSE)

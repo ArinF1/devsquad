@@ -1,0 +1,215 @@
+"""The only boundary through which proposed source edits reach disk."""
+
+import hashlib
+import json
+import os
+import re
+import tempfile
+from pathlib import Path
+
+from devsquad.errors import WorkspaceError
+from devsquad.models.implementation import FileChange
+
+# Exclude whole files rather than sending partially redacted sources for rewriting.
+SECRET = re.compile(
+    r"(?i)-----BEGIN [\w ]*PRIVATE KEY|(?:sk-|gh[pousr]_|github_pat_|AKIA|xox[baprs]-)[\w-]{12,}"
+    r"|(?:password|passwd|secret|token|api[_-]?key|authorization)[\"']?\s*[:=]\s*[\"']?[^\s\"']{4,}"
+    r"|://[^/\s:]+:[^/\s]+@|bearer\s+[\w.-]{8,}"
+)
+IGNORED = {
+    "build",
+    "dist",
+    "env",
+    "venv",
+    "node_modules",
+    "__pycache__",
+    "site-packages",
+}
+SENSITIVE = re.compile(
+    "credential|secret|password|token|private[_-]?key|settings|sitecustomize|usercustomize|conftest",
+    re.IGNORECASE,
+)
+
+
+def check_text(text: str) -> None:
+    if SECRET.search(text) or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", text):
+        raise WorkspaceError("Potential secret or control character detected")
+
+
+def check_data(value: object) -> None:
+    """Scan decoded values so JSON escaping cannot hide quotes or control bytes."""
+    if isinstance(value, str):
+        check_text(value)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            check_data(key)
+            check_data(item)
+    elif isinstance(value, list):
+        for item in value:
+            check_data(item)
+
+
+def safe_child(root: Path, relative: str) -> Path:
+    path = root
+    for part in relative.split("/"):
+        if (
+            not re.fullmatch(r"[a-zA-Z0-9_.-]+", part)
+            or part.endswith(".")
+            or re.fullmatch(
+                r"CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]", part.split(".")[0], re.IGNORECASE
+            )
+            or len(part) > 128
+        ):
+            raise WorkspaceError("Unsafe path")
+        path /= part
+        if (
+            path.is_symlink()
+            or path.is_junction()
+            or (path != root and (path / ".git").exists())
+        ):
+            raise WorkspaceError("Linked paths and nested repositories are forbidden")
+        if path.is_file() and path.stat().st_nlink != 1:
+            raise WorkspaceError("Hard links are forbidden")
+    if not path.resolve().is_relative_to(root):
+        raise WorkspaceError("Path outside workspace")
+    return path
+
+
+def atomic_write(path: Path, data: bytes) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    try:
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def digest(files: dict[str, str]) -> str:
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+
+
+def is_test(name: str) -> bool:
+    path = Path(name.lower())
+    return (
+        "tests" in path.parts
+        or path.name.startswith("test_")
+        or path.name.endswith("_test.py")
+    )
+
+
+class Workspace:
+    def __init__(self, root: Path):
+        self.root = root.resolve(strict=True)
+        if (
+            not self.root.is_dir()
+            or self.root.parent == self.root
+            or self.root == Path.home()
+        ):
+            raise WorkspaceError("Select a project directory")
+        self.storage = safe_child(self.root, ".devsquad")
+
+    def snapshot(self) -> dict[str, str]:
+        files: dict[str, str] = {}
+        size = 0
+        for directory, dirs, names in self.root.walk():
+            dirs[:] = sorted(
+                d
+                for d in dirs
+                if not d.startswith(".")
+                and d.lower() not in IGNORED
+                and not (directory / d).is_junction()
+                and not (directory / d / ".git").exists()
+            )
+            for name in sorted(names):
+                if not (
+                    name.endswith(".py") or name in {"pyproject.toml", "README.md"}
+                ):
+                    continue
+                rel = (directory / name).relative_to(self.root).as_posix()
+                try:
+                    path = safe_child(self.root, rel)
+                    if (
+                        SENSITIVE.search(rel)
+                        or name.startswith(".")
+                        or not path.is_file()
+                        or path.stat().st_size > 60000
+                    ):
+                        continue
+                    data = path.read_bytes().decode()
+                    check_text(data)
+                except (UnicodeError, WorkspaceError):
+                    continue
+                size += len(data)
+                if size > 200000 or len(files) >= 300:
+                    raise WorkspaceError(
+                        "Select a smaller Python workspace (200k characters, 300 files)"
+                    )
+                files[rel] = data
+        return files
+
+    def validate(self, changes: list[FileChange], qa: bool) -> None:
+        seen = set()
+        for change in changes:
+            name = change.path
+            parts = name.split("/")
+            if (
+                not name.endswith(".py")
+                or SENSITIVE.search(name)
+                or name.lower() in seen
+                or len(parts) > 20
+                or any(p.startswith(".") or p.lower() in IGNORED for p in parts)
+                or is_test(name) != qa
+                or (qa and not re.fullmatch(r"tests/test_\w+\.py", name))
+            ):
+                raise WorkspaceError("File outside agent permissions")
+            safe_child(self.root, name)
+            check_text(change.content)
+            if len(change.content.encode()) > 60000:
+                raise WorkspaceError("Proposed file too large")
+            seen.add(name.lower())
+
+    def apply(
+        self,
+        changes: list[FileChange],
+        before: dict[str, str],
+        owned: set[str],
+        allow_edits: bool,
+        backup: Path,
+        qa: bool,
+    ) -> None:
+        """Preflight every change. Replaying a partially applied batch is idempotent."""
+        self.validate(changes, qa)
+        for edit in changes:
+            target = safe_child(self.root, edit.path)
+            if target.exists() and edit.path not in before:
+                raise WorkspaceError("Refusing to overwrite an excluded file")
+            if (
+                edit.path in before
+                and before[edit.path] != edit.content
+                and edit.path not in owned
+                and (qa or not allow_edits)
+            ):
+                raise WorkspaceError(
+                    "Existing files protected. Use --allow-edits for source edits"
+                )
+        for edit in changes:
+            target = safe_child(self.root, edit.path)
+            previous = before.get(edit.path)
+            if previous == edit.content:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if previous is None:
+                with target.open("xb") as stream:
+                    stream.write(edit.content.encode())
+            else:
+                if target.read_bytes() != previous.encode():
+                    raise WorkspaceError("Workspace changed during write")
+                original = safe_child(backup, edit.path + ".bak")
+                original.parent.mkdir(parents=True, exist_ok=True)
+                if not original.exists():
+                    with original.open("xb") as stream:
+                        stream.write(previous.encode())
+                atomic_write(target, edit.content.encode())

@@ -1,0 +1,41 @@
+[project]
+name = "devsquad"
+version = "0.1.0"
+description = "A local, provider-independent software development team"
+readme = "README.md"
+authors = [
+    { name = "ArinF1", email = "168782582+ArinF1@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "langgraph>=1,<2",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "rich>=14,<16",
+    "typer>=0.16,<1",
+]
+
+[project.scripts]
+devsquad = "devsquad.main:main"
+
+[project.optional-dependencies]
+qa = [
+    "wasi-python>=0.1.8,<0.2",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.21,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "mypy>=2.5.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+strict = true

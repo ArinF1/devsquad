@@ -1,0 +1,269 @@
+import hashlib
+from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from importlib.util import find_spec
+from pathlib import Path
+
+from langgraph.graph import START, StateGraph
+from langsmith import tracing_context
+
+from devsquad.agents import team
+from devsquad.config.settings import ProviderName, Role, Settings
+from devsquad.errors import SquadError, WorkspaceError
+from devsquad.models.implementation import FileChange
+from devsquad.providers.base import Provider
+from devsquad.providers.claude_code import ClaudeCode
+from devsquad.providers.codex import Codex
+from devsquad.providers.mock import Mock
+from devsquad.tools.testing import execute
+from devsquad.tools.workspace import Workspace, check_text, digest, is_test, safe_child
+
+from .routing import evaluate, route
+from .state import Attempt, Run, Status, Step
+from .storage import Store
+
+
+def manifest(files: dict[str, str]) -> dict[str, str]:
+    return {
+        path: hashlib.sha256(data.encode()).hexdigest() for path, data in files.items()
+    }
+
+
+def provider(name: ProviderName, timeout: int) -> Provider:
+    match name:
+        case ProviderName.CODEX:
+            return Codex(timeout)
+        case ProviderName.CLAUDE:
+            return ClaudeCode(timeout)
+        case ProviderName.MOCK:
+            return Mock()
+
+
+class WorkflowRunner:
+    def __init__(
+        self,
+        root: Path,
+        overrides: Mapping[Role, Provider] | None = None,
+        progress: Callable[[str], None] = lambda _: None,
+    ):
+        self.workspace = Workspace(root)
+        self.store = Store(self.workspace)
+        self.overrides = overrides or {}
+        self.progress = progress
+
+    def start(
+        self,
+        request: str,
+        settings: Settings,
+        override: ProviderName | None = None,
+        allow_edits: bool = False,
+    ) -> Run:
+        check_text(request)
+        with self.store.lock():
+            state = Run(
+                request=request,
+                workflow=settings.workflow,
+                providers=settings.providers(override),
+                allow_edits=allow_edits,
+                manifest=manifest(self.workspace.snapshot()),
+            )
+            self.store.save(state)
+            return self._run(state)
+
+    def resume(self, run_id: str) -> Run:
+        with self.store.lock():
+            state = self.store.load(run_id)
+            if state.status in (Status.COMPLETED, Status.HUMAN):
+                return state
+            state.status = Status.RUNNING
+            state.error = None
+            return self._run(state)
+
+    def _run(self, state: Run) -> Run:
+        clients = {
+            r: self.overrides.get(r)
+            or provider(state.providers[r], state.workflow.timeout_seconds)
+            for r in Role
+        }
+        graph = StateGraph(Run)
+        graph.add_conditional_edges(START, route)
+
+        def log(message: str) -> None:
+            state.events.append(f"{datetime.now(UTC).isoformat()} {message}")
+            self.progress(message)
+
+        def advance(state: Run) -> Run:
+            checkpoint(state)
+            log(f"{state.step} | ticket {state.index + 1} | revision {state.cycle}")
+            # Commit a complete node or keep the last valid checkpoint.
+            updated = state.model_copy(deep=True)
+            self._step(updated, clients)
+            self.store.save(updated)
+            checkpoint(updated)
+            return updated
+
+        def checkpoint(current: Run) -> None:
+            nonlocal state
+            state = current
+
+        for step in Step:
+            graph.add_node(step.value, advance, input_schema=Run)
+            graph.add_conditional_edges(step.value, route)
+        try:
+            if (
+                Role.QA not in self.overrides
+                and state.providers[Role.QA] != ProviderName.MOCK
+                and find_spec("wasi_python") is None
+            ):
+                raise SquadError("Live QA requires uv run --extra qa devsquad")
+            # Even a globally configured LangSmith client must not upload repository data.
+            with tracing_context(enabled=False):
+                graph.compile().invoke(
+                    state,
+                    {
+                        "recursion_limit": 10
+                        + 25 * 4 * (1 + state.workflow.max_revision_cycles)
+                    },
+                )
+        except KeyboardInterrupt:
+            state.status = Status.INTERRUPTED
+        except (SquadError, ValueError, RuntimeError, OSError) as exc:
+            state.status = Status.FAILED
+            state.error = (
+                str(exc)
+                if isinstance(exc, SquadError)
+                else f"Step failed ({type(exc).__name__})"
+            )
+        log(state.status.value)
+        self.store.save(state)
+        return state
+
+    def _apply(
+        self, state: Run, files: dict[str, str], changes: list[FileChange], qa: bool
+    ) -> None:
+        # A crash can leave a subset already written. Only accept the exact staged bytes.
+        expected = dict(state.manifest)
+        actual = manifest(files)
+        for edit in changes:
+            if files.get(edit.path) == edit.content:
+                expected[edit.path] = actual[edit.path]
+        if expected != actual:
+            raise WorkspaceError("Workspace changed since checkpoint")
+        updated = files | {edit.path: edit.content for edit in changes}
+        if len(updated) > 300 or sum(map(len, updated.values())) > 200000:
+            raise WorkspaceError("Proposal exceeds workspace snapshot limit")
+        backup = safe_child(self.store.directory(state.id), "backups")
+        self.workspace.apply(
+            changes, files, set(state.owned), state.allow_edits, backup, qa
+        )
+        if self.workspace.snapshot() != updated:
+            raise WorkspaceError("Workspace changed while applying proposal")
+        state.owned.extend(
+            edit.path for edit in changes if edit.path not in state.manifest
+        )
+        state.manifest = manifest(updated)
+
+    def _step(self, s: Run, clients: dict[Role, Provider]) -> None:
+        repo = self.workspace.snapshot()
+        retries = s.workflow.retries
+        if s.step not in (Step.WRITE, Step.EVALUATE) and manifest(repo) != s.manifest:
+            raise WorkspaceError("Workspace changed since checkpoint")
+        match s.step:
+            case Step.PRODUCT:
+                backlog = team.product_manager.run(
+                    team.Feature(request=s.request), clients[Role.PRODUCT], retries
+                )
+                s.tickets = backlog.tickets
+                s.step = Step.ARCHITECT
+            case Step.ARCHITECT:
+                s.architecture = team.architect.run(
+                    team.DesignInput(tickets=s.tickets, repository=repo),
+                    clients[Role.ARCHITECT],
+                    retries,
+                )
+                s.step = Step.BUILD
+            case Step.BUILD:
+                assert s.architecture
+                s.current.status = "IN_PROGRESS"
+                build = team.BuildInput(
+                    ticket=s.current,
+                    architecture=s.architecture,
+                    repository=repo,
+                    editable=[
+                        p
+                        for p in repo
+                        if p.endswith(".py")
+                        and not is_test(p)
+                        and (s.allow_edits or p in s.owned)
+                    ],
+                    feedback=[
+                        team.Feedback(report=a.report, review=a.review)
+                        for a in s.attempts
+                        if a.ticket == s.current.id
+                    ],
+                )
+                s.implementation = team.developer.run(
+                    build, clients[Role.DEVELOPER], retries
+                )
+                self.workspace.validate(s.implementation.files, False)
+                s.step = Step.WRITE
+            case Step.WRITE:
+                assert s.implementation
+                self._apply(s, repo, s.implementation.files, False)
+                s.step = Step.INSPECT
+            case Step.INSPECT:
+                self._inspect(s, repo, clients)
+                s.step = Step.EVALUATE
+            case Step.EVALUATE:
+                attempt = s.attempts[-1]
+                if attempt.report.execution_error:
+                    s.step = Step.INSPECT
+                    s.error = attempt.report.execution_error
+                    s.status = Status.FAILED
+                    return
+                self._apply(s, repo, attempt.plan.files, True)
+                evaluate(s)
+
+    def _inspect(
+        self, s: Run, repo: dict[str, str], clients: dict[Role, Provider]
+    ) -> None:
+        assert s.implementation and s.architecture
+        context = team.Inspection(
+            ticket=s.current,
+            architecture=s.architecture,
+            repository=repo,
+            implementation=s.implementation,
+            revision=digest(repo),
+        )
+        with ThreadPoolExecutor(
+            max_workers=2 if s.workflow.parallel_reviews else 1
+        ) as pool:
+            qa = pool.submit(team.qa.run, context, clients[Role.QA], s.workflow.retries)
+            review = pool.submit(
+                team.reviewer.run, context, clients[Role.REVIEW], s.workflow.retries
+            )
+            plan = qa.result()
+            verdict = review.result()
+        self.workspace.validate(plan.files, True)
+        tests = {edit.path: edit.content for edit in plan.files}
+        if any(name in repo and repo[name] != body for name, body in tests.items()):
+            raise WorkspaceError("QA cannot replace an existing test")
+        report = execute(
+            repo | tests,
+            plan,
+            context.revision,
+            s.workflow.timeout_seconds,
+            s.providers[Role.QA] == ProviderName.MOCK,
+        )
+        s.attempts.append(
+            Attempt(
+                ticket=s.current.id,
+                cycle=s.cycle,
+                implementation=s.implementation,
+                revision=context.revision,
+                plan=plan,
+                report=report,
+                review=verdict,
+            )
+        )

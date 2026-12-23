@@ -1,0 +1,57 @@
+# Architecture
+
+## Follow one ticket
+
+A run begins in `cli.run`. The user chooses a workspace and optionally a TOML file or one provider for every role. Pydantic Settings resolves provider names and workflow limits. The runner records that selection in a new `Run`. Resuming uses the saved selection.
+
+1. The Product Manager receives only the feature. `Backlog` validates IDs, rejects missing dependencies and cycles, and puts prerequisites first. It chooses the first ready ticket in the original order to keep the result predictable.
+2. The Architect sees all ordered tickets and a filtered repository snapshot. One design covers the backlog.
+3. The Developer sees one ticket, the design, the current snapshot, editable paths and previous QA and review feedback for that ticket. The result is a list of complete file proposals with decisions.
+4. DevSquad saves the proposal, then checks the paths and applies it. A SHA-256 manifest records the expected contents of each visible file.
+5. QA and Review each receive a deep copy of the same inspection input, including a digest identifying the whole snapshot. They run in a thread pool with one or two workers. Their only outputs are data. The reviewer can return findings and a verdict. QA can propose new tests.
+6. The runner executes the approved test command against that revision plus the proposed tests. It saves the report, test sources, review, implementation and digest together as an `Attempt`. The evaluation step checks for outside changes before publishing tests and choosing the next step.
+
+The reviewer sees previously saved tests. New tests from the concurrent QA call become visible on the next cycle. Each agent starts a fresh conversation. The developer never receives a provider's private reasoning or raw console transcript.
+
+## Why LangGraph
+
+A fixed sequence of functions works until an inspection can send work back to the developer. LangGraph makes the next step a function of validated state and applies a recursion bound. The graph registers each `Step` as a named node. A common wrapper records progress, copies the previous checkpoint, dispatches the step and persists its result. `route` is used at START and after each node. A restored checkpoint can therefore enter at the saved step.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Product
+    Product --> Design
+    Design --> Build
+    Build --> Apply
+    Apply --> Inspect
+    Inspect --> Evaluate
+    Evaluate --> Build: feedback and budget left
+    Evaluate --> Build: approved and another ticket
+    Evaluate --> Human: budget exhausted
+    Evaluate --> Completed: last ticket accepted
+    Evaluate --> Failed: runner unavailable
+```
+
+Any step can also fail or be interrupted. A successful assessment requires a passing execution with no skipped cases or outstanding QA bugs and an approving review. The first attempt has cycle zero. With three revisions a ticket gets at most four inspections. The counter resets on the next ticket. A blocked prerequisite prevents dependent work from starting.
+
+## Checkpoints and recovery
+
+`state.json` is authoritative. It stores the request, provider choices, workflow, ordered tickets, ticket index, revision counter, next step, manifest, owned paths, previous attempts, events and any current error. Separate artifacts expose the latest outputs for inspection. Files use temporary writes and atomic replacement. A workspace lock prevents simultaneous DevSquad writers.
+
+Proposals are checkpointed before applying them. On recovery an already-written file is accepted only if it matches the proposal exactly. Other snapshot drift stops the run. The whole batch is not one filesystem transaction. A crash may leave some files written, and an interrupted provider call may need to run again. Restore the expected working tree or start a fresh run after manually reconciling changes. Completed and human-review runs remain terminal.
+
+Only resume checkpoints you created and trust. Local validation checks structure and paths but does not authenticate the author of a checkpoint. Treat the artifacts like source code, including the saved prompts, proposals and backups.
+
+## Providers and boundaries
+
+`Provider.generate(Request) -> str` is the integration point. The request contains a Markdown role prompt, typed input and a JSON Schema. Each response must pass strict Pydantic validation, including rejection of unknown fields. Only timeouts and invalid structured responses qualify for bounded retries. The CLI adapters start an ephemeral process in a temporary directory, pass input over stdin, and suppress raw provider diagnostics. Tool flags are checked before model calls.
+
+A permission declaration describes a role. Actual enforcement comes from the restricted provider process, the response type and the host code that consumes it. Only a developer proposal reaches the source writer. QA can add tests under `tests/`. No agent chooses a shell command. The reviewer has no write path.
+
+Live QA mounts a temporary copy of visible Python sources read-only at `/project` inside WASI. A fixed Python unittest harness collects assertions, errors, skipped tests and counts. The host computes the outcome. Missing infrastructure or malformed results fail closed. There is no host interpreter fallback for generated code. Offline QA verifies that the two demo files match bundled constants and runs only those constants with an isolated Python subprocess.
+
+## Extending the team
+
+**Add a role** by defining its input and result models, adding a value to `Role`, writing its Markdown prompt and declaring an `Agent` in `agents/team.py`. Add a step and routing rule, decide which data goes into the checkpoint and implement only the necessary host operation. Update the mock, configuration example and integration tests. Consider compatibility with old run files when changing required fields.
+
+**Add a provider** by implementing `generate`, registering a `ProviderName` and extending the factory in `orchestration/graph.py`. For another CLI, subclass `CLIProvider`, implement capability checks and construct a fixed argument list. Verify its tool restrictions before exposing it. Test invalid JSON, unavailable credentials, timeouts, cancellation and prohibited flags. Agents and stored domain models stay independent of the vendor.

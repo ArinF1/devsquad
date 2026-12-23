@@ -1,0 +1,17 @@
+[agents.product_manager]
+provider = "claude_code"
+[agents.architect]
+provider = "claude_code"
+[agents.backend_developer]
+provider = "codex"
+[agents.qa_engineer]
+provider = "codex"
+[agents.code_reviewer]
+provider = "claude_code"
+
+[workflow]
+max_revision_cycles = 3
+parallel_reviews = true
+require_human_merge_approval = true
+timeout_seconds = 180
+retries = 1

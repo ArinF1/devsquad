@@ -1,0 +1,70 @@
+from enum import StrEnum
+from typing import Annotated
+from uuid import uuid4
+
+from pydantic import Field
+
+from devsquad.config.settings import ProviderName, Role, Workflow
+from devsquad.models.architecture import Architecture
+from devsquad.models.base import Model, Text
+from devsquad.models.implementation import Implementation
+from devsquad.models.review import Review
+from devsquad.models.task import Ticket
+from devsquad.models.testing import TestPlan, TestReport
+
+
+class Status(StrEnum):
+    RUNNING = "RUNNING"
+    INTERRUPTED = "INTERRUPTED"
+    FAILED = "FAILED"
+    HUMAN = "HUMAN_REVIEW_REQUIRED"
+    COMPLETED = "COMPLETED"
+
+
+class Step(StrEnum):
+    PRODUCT = "product_manager"
+    ARCHITECT = "architect"
+    BUILD = "backend_developer"
+    WRITE = "apply_source"
+    INSPECT = "qa_and_review"
+    EVALUATE = "evaluate"
+
+
+class Attempt(Model):
+    ticket: str
+    cycle: int
+    implementation: Implementation
+    revision: str
+    plan: TestPlan
+    report: TestReport
+    review: Review
+
+
+class Run(Model):
+    id: Annotated[str, Field(pattern="^[0-9a-f]{32}$")] = Field(
+        default_factory=lambda: uuid4().hex
+    )
+    request: Text
+    workflow: Workflow
+    providers: dict[Role, ProviderName]
+    allow_edits: bool = False
+    status: Status = Status.RUNNING
+    step: Step = Step.PRODUCT
+    tickets: list[Ticket] = Field(default_factory=list)
+    index: int = Field(default=0, ge=0)
+    cycle: int = Field(default=0, ge=0)
+    architecture: Architecture | None = None
+    implementation: Implementation | None = None
+    attempts: list[Attempt] = Field(default_factory=list)
+    manifest: dict[str, str] = Field(default_factory=dict)
+    owned: list[str] = Field(default_factory=list)
+    error: str | None = None
+    events: list[str] = Field(default_factory=list)
+
+    @property
+    def current(self) -> Ticket:
+        return self.tickets[self.index]
+
+    @property
+    def simulated(self) -> bool:
+        return ProviderName.MOCK in self.providers.values()
