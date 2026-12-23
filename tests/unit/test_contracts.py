@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from devsquad.agents import team
 from devsquad.config.settings import ProviderName, Role, Settings, Workflow
 from devsquad.errors import RetryableError, WorkspaceError
+from devsquad.models.implementation import FileChange
 from devsquad.models.review import Review
 from devsquad.models.task import Backlog
 from devsquad.providers.mock import Mock
@@ -28,10 +29,18 @@ def test_no_duplicate_ids():
 
 def test_reviewer_read_only_contract():
     assert team.reviewer.permissions == ("snapshot",)
+    with pytest.raises(WorkspaceError):
+        team.reviewer.require("source_proposal")
     with pytest.raises(ValidationError):
         Review.model_validate({"verdict": "APPROVED", "findings": [], "files": ["bad"]})
     with pytest.raises(ValidationError):
         Review(verdict="CHANGES_REQUESTED", findings=[])
+
+
+def test_source_proposals_must_contain_non_whitespace():
+    with pytest.raises(ValidationError):
+        FileChange(path="module.py", content="  \n\t")
+    assert FileChange(path="module.py", content="a = 1\n").content == "a = 1\n"
 
 
 def test_config(monkeypatch):

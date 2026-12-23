@@ -44,7 +44,7 @@ def preview(before: dict[str, str], changes: list[FileChange]) -> str:
             tofile=f"b/{edit.path}",
         )
         for line in diff:
-            if not line.endswith("\n"):
-                line += "\n\\ No newline at end of file\n"
             lines.append(line.replace("\r", r"\r"))
+            if not line.endswith("\n"):
+                lines.append("\n\\ No newline at end of file\n")
     return "".join(lines)

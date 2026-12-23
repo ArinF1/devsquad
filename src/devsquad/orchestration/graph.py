@@ -168,6 +168,10 @@ class WorkflowRunner:
     def _apply(
         self, state: Run, files: dict[str, str], changes: list[FileChange], qa: bool
     ) -> bool:
+        if qa:
+            team.qa.require("test_proposal")
+        else:
+            team.developer.require("source_proposal")
         # A crash can leave a subset already written. Only accept the exact staged bytes.
         expected = dict(state.manifest)
         actual = manifest(files)
@@ -284,10 +288,10 @@ class WorkflowRunner:
             )
             plan = qa.result()
             verdict = review.result()
-        self.workspace.validate(plan.files, True)
+        team.qa.require("test_proposal")
+        team.qa.require("unittest")
+        self.workspace.preflight(plan.files, repo, set(s.owned), s.allow_edits, qa=True)
         tests = {edit.path: edit.content for edit in plan.files}
-        if any(name in repo and repo[name] != body for name, body in tests.items()):
-            raise WorkspaceError("QA cannot replace an existing test")
         report = execute(
             repo | tests,
             plan,

@@ -26,7 +26,7 @@ def test_test_classification(field, outcome, monkeypatch):
     }
     if field:
         payload[field] = ["case"]
-    monkeypatch.setattr(testing, "sandbox", lambda *a: json.dumps(payload).encode())
+    monkeypatch.setattr(testing, "sandbox", lambda *_: json.dumps(payload).encode())
     report = testing.execute(
         {}, contracts.TestPlan(files=[TEST], checks=["x"], bugs=[]), "rev", 1, False
     )
@@ -52,7 +52,7 @@ def test_existing_success_cannot_mask_an_empty_new_test(monkeypatch):
         "failures": [],
         "skipped": [],
     }
-    monkeypatch.setattr(testing, "sandbox", lambda *a: json.dumps(payload).encode())
+    monkeypatch.setattr(testing, "sandbox", lambda *_: json.dumps(payload).encode())
     report = testing.execute(
         {}, contracts.TestPlan(files=[TEST], checks=["x"], bugs=[]), "rev", 1, False
     )

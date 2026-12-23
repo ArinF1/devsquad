@@ -45,7 +45,7 @@ def test_missing_selected_provider_fails_before_first_agent(tmp_path, monkeypatc
     settings = Settings(agents={Role.REVIEW: AgentConfig(provider=ProviderName.CLAUDE)})
 
     class Unexpected(Mock):
-        def generate(self, request):
+        def generate(self, _request):
             raise AssertionError("Preflight should stop before any inference")
 
     state = WorkflowRunner(tmp_path, {Role.PRODUCT: Unexpected()}).start(
@@ -58,10 +58,12 @@ def test_missing_selected_provider_fails_before_first_agent(tmp_path, monkeypatc
 
 def test_probe_never_prompts_or_exposes_version_diagnostics(monkeypatch):
     monkeypatch.setattr(process, "executable", lambda _: "fake")
-    monkeypatch.setattr(Codex, "command", lambda *args: ["fake", "exec", "-"])
+    monkeypatch.setattr(Codex, "command", lambda *_: ["fake", "exec", "-"])
 
     def version(args, cwd, timeout):
         assert args == ["fake", "--version"]
+        assert cwd.is_dir() and not list(cwd.iterdir())
+        assert timeout == 10
         return "codex-cli 0.179.0-alpha.5.1 private information"
 
     monkeypatch.setattr(process, "invoke", version)

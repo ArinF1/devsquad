@@ -62,11 +62,7 @@ def safe_child(root: Path, relative: str) -> Path:
         ):
             raise WorkspaceError("Unsafe path")
         path /= part
-        if (
-            path.is_symlink()
-            or path.is_junction()
-            or (path != root and (path / ".git").exists())
-        ):
+        if path.is_symlink() or path.is_junction() or (path / ".git").exists():
             raise WorkspaceError("Linked paths and nested repositories are forbidden")
         if path.is_file() and path.stat().st_nlink != 1:
             raise WorkspaceError("Hard links are forbidden")
@@ -184,12 +180,11 @@ class Workspace:
             target = safe_child(self.root, edit.path)
             if target.exists() and edit.path not in before:
                 raise WorkspaceError("Refusing to overwrite an excluded file")
-            if (
-                edit.path in before
-                and before[edit.path] != edit.content
-                and edit.path not in owned
-                and (qa or not allow_edits)
-            ):
+            if edit.path not in before or before[edit.path] == edit.content:
+                continue
+            if qa:
+                raise WorkspaceError("QA cannot replace an existing test")
+            if edit.path not in owned and not allow_edits:
                 raise WorkspaceError(
                     "Existing files protected. Use --allow-edits for source edits"
                 )

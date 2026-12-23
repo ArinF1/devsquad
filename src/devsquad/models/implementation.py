@@ -1,18 +1,11 @@
-from pydantic import Field, field_validator
+from pydantic import Field
 
 from .base import Model, Text
 
 
 class FileChange(Model):
     path: Text
-    content: str = Field(min_length=1, max_length=60000)
-
-    @field_validator("content")
-    @classmethod
-    def nonempty(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("Empty file")
-        return value
+    content: str = Field(min_length=1, max_length=60000, pattern=r"\S")
 
 
 class Implementation(Model):
