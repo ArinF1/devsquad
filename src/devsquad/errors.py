@@ -1,9 +1,15 @@
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from devsquad.models.usage import Usage
+
+
 class SquadError(Exception):
     """Only fixed, non-sensitive messages may cross the CLI/log boundary."""
 
 
 class ProviderError(SquadError):
-    pass
+    usage: "Usage | None" = None
 
 
 class RetryableError(ProviderError):

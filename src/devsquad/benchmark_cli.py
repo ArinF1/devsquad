@@ -7,7 +7,20 @@ from typing import Annotated, Literal
 import typer
 from rich.table import Table
 
-from devsquad.cli_common import JsonOutput, Project, console, handle_errors
+from devsquad.accounting import Totals
+from devsquad.budgets import Balance
+from devsquad.cli_common import (
+    JsonOutput,
+    MaxCalls,
+    MaxCost,
+    MaxSeconds,
+    MaxTokens,
+    Project,
+    console,
+    handle_errors,
+    load_settings,
+    with_limits,
+)
 from devsquad.config.settings import ProviderName
 from devsquad.errors import SquadError
 from devsquad.evaluation.benchmarks import BENCHMARKS
@@ -29,6 +42,57 @@ def percent(value: float | None) -> str:
 
 def seconds(value: float | None) -> str:
     return f"{value:.4f}s" if value is not None else "n/a"
+
+
+def available(value: object) -> str:
+    return "n/a" if value is None else str(value)
+
+
+def show_usage(rows: dict[str, Totals], budget: Balance | None) -> None:
+    table = Table("Scope", "Calls", "Invalid", "Tokens", "Est. USD", "Measured")
+    for name, usage in rows.items():
+        table.add_row(
+            name,
+            str(usage.calls),
+            str(usage.invalid),
+            available(usage.tokens),
+            available(usage.estimated_cost_usd),
+            f"{usage.token_measurements}/{usage.calls}  {usage.cost_measurements}/{usage.calls}",
+        )
+    console.print(table)
+    console.print(
+        "Measured shows calls reporting tokens and estimated USD. n/a means incomplete."
+    )
+    if any(u.synthetic for u in rows.values()):
+        console.print("Includes synthetic measurements")
+    if budget:
+        for resource in ("calls", "tokens", "cost_usd", "seconds"):
+            maximum = getattr(budget.limits, "max_" + resource)
+            if maximum is not None:
+                left = getattr(budget, "remaining_" + resource)
+                console.print(f"{resource} remaining {available(left)} of {maximum}")
+
+
+def show_efficiency(report: Evaluation) -> None:
+    data = report.summary.efficiency
+    if not data:
+        console.print("Evaluation usage unavailable")
+        return
+    console.print(
+        f"Elapsed {seconds(report.duration_seconds)} | Valid responses {percent(data.provider_success_rate)} | "
+        f"Budget exhaustion {percent(data.budget_exhaustion_rate)}\n"
+        f"Per verified success | Tokens {available(data.tokens_per_success)} | "
+        f"Estimated USD {available(data.estimated_usd_per_success)}"
+    )
+    rows = {
+        "Evaluation": data.total,
+        "Retries": data.retries,
+        "Unsuccessful tasks": data.unsuccessful_tasks,
+    }
+    for result in report.results:
+        if result.metrics and result.metrics.usage:
+            rows[result.benchmark] = result.metrics.usage.total
+    show_usage(rows, report.budget)
 
 
 def label(report: Evaluation) -> str:
@@ -117,6 +181,7 @@ def display(report: Evaluation, json_output: bool) -> None:
         f"Coverage {percent(summary.acceptance_criteria_coverage)} | "
         f"Human intervention {percent(summary.human_intervention_rate)}"
     )
+    show_efficiency(report)
 
 
 @benchmark.command("run")
@@ -128,10 +193,15 @@ def run_benchmarks(
         typer.Option(help="Override offline mock. Live providers may incur charges."),
     ] = None,
     scenario: Literal["standard", "incorrect"] = "standard",
+    config: Path | None = None,
+    max_calls: MaxCalls = None,
+    max_tokens: MaxTokens = None,
+    max_cost_usd: MaxCost = None,
+    max_seconds: MaxSeconds = None,
     workspace: Project = Path("."),
     json_output: JsonOutput = False,
 ) -> None:
-    """Run one task or all tasks. Only the evaluation report goes to the workspace."""
+    """Run one task or all tasks. CLI limits apply across the entire evaluation."""
     with handle_errors(json_output):
         if mock and provider:
             raise SquadError("Choose --mock or --provider")
@@ -145,7 +215,11 @@ def run_benchmarks(
             if not json_output:
                 console.print(f"Running {name} with {selected} ...")
 
-        report = evaluate(tasks, selected, scenario, progress)
+        settings = load_settings(config)
+        settings.evaluation_budget = with_limits(
+            settings.evaluation_budget, max_calls, max_tokens, max_cost_usd, max_seconds
+        )
+        report = evaluate(tasks, selected, scenario, progress, settings)
         store.save(report)
         display(report, json_output)
         if any(result.outcome != Outcome.SUCCESS for result in report.results):
@@ -207,7 +281,7 @@ def comparison(
                         "first": a.model_dump(mode="json", exclude={"results"}),
                         "second": b.model_dump(mode="json", exclude={"results"}),
                         "different_modes": a.simulated != b.simulated,
-                        "benchmarks": [r.model_dump() for r in rows],
+                        "benchmarks": [r.model_dump(mode="json") for r in rows],
                     }
                 )
             )
@@ -218,7 +292,10 @@ def comparison(
                 item.id,
                 label(item),
                 percent(item.summary.task_completion_rate),
+                "first attempt",
+                percent(item.summary.first_attempt_success_rate),
             )
+            show_efficiency(item)
         if a.simulated != b.simulated:
             console.print(
                 "Simulation and live results are not comparable.", style="yellow"
@@ -246,6 +323,8 @@ def metrics(
             typer.echo(data.model_dump_json())
             return
         console.print(run_id, "SIMULATION" if data.simulated else "LIVE", data.status)
+        if data.failure:
+            console.print(data.failure, style="red")
         table = Table("Metric", "Value")
         table.add_row("Workflow duration", seconds(data.duration_seconds))
         table.add_row(
@@ -273,6 +352,22 @@ def metrics(
                 "n/a" if value is None else str(value),
             )
         console.print(table)
+        if data.usage:
+            usage = data.usage
+            groups = {
+                "Workflow": usage.total,
+                "Retries": usage.retries,
+                "Unsuccessful calls": usage.unsuccessful,
+                "Shared / unassigned": usage.shared,
+            }
+            groups.update({str(role): value for role, value in usage.by_agent.items()})
+            groups.update(
+                {str(name): value for name, value in usage.by_provider.items()}
+            )
+            groups.update(
+                {f"Ticket {key}": value for key, value in usage.by_ticket.items()}
+            )
+            show_usage(groups, data.budget)
         if data.agent_calls:
             calls = Table("Agent", "Duration", "Attempts")
             for call in data.agent_calls:

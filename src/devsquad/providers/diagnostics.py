@@ -28,6 +28,7 @@ class Check(Model):
     detail: str
     version: str | None = None
     timed_out: bool = False
+    structured_output: bool = False
 
 
 def check_providers(selection: dict[Role, ProviderName] | None = None) -> list[Check]:
@@ -70,6 +71,7 @@ def check_providers(selection: dict[Role, ProviderName] | None = None) -> list[C
                     name=name,
                     available=True,
                     version=version,
+                    structured_output=client.structured,
                     detail="required flags available",
                 )
             )

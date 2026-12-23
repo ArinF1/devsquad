@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from pydantic import Field
 
-from devsquad.config.settings import ProviderName, Role, Workflow
+from devsquad.config.settings import Budget, Price, ProviderName, Role, Workflow
 from devsquad.models.architecture import Architecture
 from devsquad.models.base import Model, Text
 from devsquad.models.implementation import Implementation
@@ -49,6 +49,8 @@ class Run(Model):
     )
     request: Text
     workflow: Workflow
+    budget: Budget = Field(default_factory=Budget)
+    pricing: list[Price] = Field(default_factory=list)
     providers: dict[Role, ProviderName]
     allow_edits: bool = False
     review_changes: bool = False
@@ -64,9 +66,16 @@ class Run(Model):
     manifest: dict[str, str] = Field(default_factory=dict)
     owned: list[str] = Field(default_factory=list)
     error: str | None = None
-    failure: Literal["provider_failure", "infrastructure_failure", "timeout"] | None = (
-        None
-    )
+    failure: (
+        Literal[
+            "provider_failure",
+            "infrastructure_failure",
+            "timeout",
+            "budget_exhausted",
+            "measurement_unavailable",
+        ]
+        | None
+    ) = None
     telemetry: Telemetry | None = None
     events: list[str] = Field(default_factory=list)
 

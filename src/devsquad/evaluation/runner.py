@@ -8,6 +8,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
 
+from devsquad.accounting import totals
+from devsquad.budgets import BudgetStop, Meter, balance
 from devsquad.config.settings import ProviderName, Role, Settings
 from devsquad.errors import SquadError
 from devsquad.orchestration.graph import WorkflowRunner, manifest
@@ -23,7 +25,13 @@ from .verification import verify
 
 
 def _run_task(
-    task: Benchmark, result: Result, root: Path, provider: ProviderName, incorrect: bool
+    task: Benchmark,
+    result: Result,
+    root: Path,
+    provider: ProviderName,
+    incorrect: bool,
+    settings: Settings,
+    meter: Meter,
 ) -> None:
     if find_spec("wasi_python") is None:
         result.outcome = Outcome.INFRASTRUCTURE
@@ -36,17 +44,21 @@ def _run_task(
     if provider == ProviderName.MOCK:
         mock = BenchmarkMock(task.id, task.module, task.feature, incorrect)
         overrides = {role: mock for role in Role}
-    runner = WorkflowRunner(root, overrides, force_sandbox=True)
+    runner = WorkflowRunner(root, overrides, force_sandbox=True, evaluation=meter)
     state = runner.start(
         task.feature,
-        Settings(workflow=task.workflow),
+        settings.model_copy(update={"workflow": task.workflow}),
         provider,
         allow_edits=True,
     )
     result.metrics = measure(state)
     if state.status != Status.COMPLETED:
         result.outcome = workflow_outcome(state)
-        result.reason = f"{state.status} at {state.step}"
+        result.reason = (
+            state.error
+            if result.outcome in (Outcome.BUDGET, Outcome.UNAVAILABLE)
+            else f"{state.status} at {state.step}"
+        )
         return
 
     files = runner.workspace.snapshot()
@@ -55,7 +67,8 @@ def _run_task(
     result.source_digest = digest(
         {task.filename: files[task.filename]} if task.filename in files else {}
     )
-    result.checks = verify(task, files)
+    result.checks = verify(task, files, meter.check_time)
+    meter.check_time()
     result.outcome, result.criteria_met = score(result, task)
     if result.criteria_met is not None:
         result.metrics.acceptance_criteria_coverage = (
@@ -68,9 +81,12 @@ def evaluate(
     provider: ProviderName = ProviderName.MOCK,
     scenario: Literal["standard", "incorrect"] = "standard",
     progress: Callable[[str], None] = lambda _: None,
+    settings: Settings | None = None,
 ) -> Evaluation:
     if scenario == "incorrect" and provider != ProviderName.MOCK:
         raise SquadError("The incorrect scenario requires mock providers")
+    settings = settings or Settings()
+    meter = Meter("evaluation", settings.evaluation_budget)
     started = datetime.now(UTC)
     revision = source_revision()
     results = []
@@ -93,6 +109,7 @@ def evaluate(
             continue
         result.started_at = datetime.now(UTC)
         try:
+            meter.check(before=True)
             progress(task.id)
             with TemporaryDirectory(prefix="devsquad-") as directory:
                 _run_task(
@@ -101,7 +118,12 @@ def evaluate(
                     Path(directory).resolve(),
                     provider,
                     scenario == "incorrect",
+                    settings,
+                    meter,
                 )
+        except BudgetStop as exc:
+            result.reason = str(exc)
+            result.outcome = Outcome(exc.kind)
         except KeyboardInterrupt:
             result.reason = "Interrupted"
             result.outcome = Outcome.SKIPPED
@@ -111,7 +133,11 @@ def evaluate(
         result.finished_at = datetime.now(UTC)
         interrupted = result.outcome == Outcome.SKIPPED
 
+    duration = meter.elapsed
     return Evaluation(
+        schema_version=2,
+        budget=balance(meter.limits, totals(meter.calls), duration),
+        duration_seconds=duration,
         provider=provider,
         simulated=provider == ProviderName.MOCK,
         scenario=scenario,

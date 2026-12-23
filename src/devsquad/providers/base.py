@@ -3,6 +3,7 @@ from typing import Protocol
 
 from devsquad.config.settings import Role
 from devsquad.models.base import Model
+from devsquad.models.usage import ProviderResponse
 
 
 class Request(Model):
@@ -23,4 +24,4 @@ class Request(Model):
 
 
 class Provider(Protocol):
-    def generate(self, request: Request) -> str: ...
+    def generate(self, request: Request) -> str | ProviderResponse: ...

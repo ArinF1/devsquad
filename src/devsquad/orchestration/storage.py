@@ -107,4 +107,8 @@ class Store:
             write("test_report.json", last.report.model_dump_json(indent=2))
             write("review.json", last.review.model_dump_json(indent=2))
         write("execution.log", "\n".join(state.events) + "\n")
-        write("state.json", state.model_dump_json(indent=2))
+        self.checkpoint(state)
+
+    def checkpoint(self, state: Run) -> None:
+        path = safe_child(self.directory(state.id), "state.json")
+        atomic_write(path, state.model_dump_json(indent=2).encode())

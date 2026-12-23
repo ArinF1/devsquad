@@ -1,5 +1,4 @@
 import json
-import tomllib
 from pathlib import Path
 from typing import Annotated
 
@@ -7,8 +6,20 @@ import typer
 from rich.table import Table
 
 from devsquad.benchmark_cli import benchmark, metrics
-from devsquad.cli_common import Project, console, handle_errors
-from devsquad.config.settings import ProviderName, Settings
+from devsquad.cli_common import (
+    JsonOutput,
+    MaxCalls,
+    MaxCost,
+    MaxSeconds,
+    MaxTokens,
+    Project,
+    console,
+    handle_errors,
+    load_settings,
+    with_limits,
+)
+from devsquad.config.settings import ProviderName
+from devsquad.evaluation.metrics import measure
 from devsquad.orchestration.graph import WorkflowRunner
 from devsquad.orchestration.state import Run, Status, Step
 from devsquad.orchestration.storage import Store
@@ -58,8 +69,11 @@ def summary(state: Run) -> None:
     console.print(f"Artifacts in .devsquad/runs/{state.id}")
 
 
-def finish(state: Run) -> None:
-    summary(state)
+def finish(state: Run, json_output: bool = False) -> None:
+    if json_output:
+        typer.echo(measure(state).model_dump_json())
+    else:
+        summary(state)
     if state.status == Status.PENDING:
         raise typer.Exit(3)
     if state.status != Status.COMPLETED:
@@ -74,14 +88,6 @@ def init(workspace: Project = Path(".")) -> None:
         console.print("Initialized .devsquad")
 
 
-def load_settings(config: Path | None) -> Settings:
-    return (
-        Settings(**tomllib.loads(config.read_text(encoding="utf-8")))
-        if config
-        else Settings()
-    )
-
-
 @app.command()
 def doctor(
     provider: ProviderName | None = None,
@@ -89,7 +95,7 @@ def doctor(
     json_output: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Inventory tools offline, or require the tools selected by --provider or --config."""
-    with handle_errors():
+    with handle_errors(json_output):
         selected = config is not None or provider is not None
         checks = check_providers(
             load_settings(config).providers(provider) if selected else None
@@ -121,6 +127,11 @@ def run(
     mock: bool = False,
     config: Path | None = None,
     allow_edits: bool = False,
+    max_calls: MaxCalls = None,
+    max_tokens: MaxTokens = None,
+    max_cost_usd: MaxCost = None,
+    max_seconds: MaxSeconds = None,
+    json_output: JsonOutput = False,
     review_changes: Annotated[
         bool,
         typer.Option(
@@ -131,17 +142,28 @@ def run(
 ) -> None:
     """Run a feature. Default to the offline doubling demo."""
     if mock and provider:
+        if json_output:
+            typer.echo(json.dumps({"error": "Choose --mock or --provider"}))
+            raise typer.Exit(2)
         raise typer.BadParameter("Choose --mock or --provider")
-    with handle_errors():
+    with handle_errors(json_output):
         settings = load_settings(config)
+        settings.budget = with_limits(
+            settings.budget, max_calls, max_tokens, max_cost_usd, max_seconds
+        )
         override = ProviderName.MOCK if mock else provider
         providers = settings.providers(override)
-        if ProviderName.MOCK in providers.values():
+        if not json_output and ProviderName.MOCK in providers.values():
             console.print(
                 "SIMULATION | mock roles use the fixed double() demo", style="yellow"
             )
-        runner = WorkflowRunner(workspace, progress=console.print)
-        finish(runner.start(request, settings, override, allow_edits, review_changes))
+        runner = WorkflowRunner(
+            workspace, progress=(lambda _: None) if json_output else console.print
+        )
+        finish(
+            runner.start(request, settings, override, allow_edits, review_changes),
+            json_output,
+        )
 
 
 @app.command()
@@ -169,10 +191,15 @@ def reject(run_id: str, proposal_id: str, workspace: Project = Path(".")) -> Non
 
 
 @app.command()
-def resume(run_id: str, workspace: Project = Path(".")) -> None:
+def resume(
+    run_id: str, workspace: Project = Path("."), json_output: JsonOutput = False
+) -> None:
     """Continue a trusted local checkpoint using its saved providers."""
-    with handle_errors():
-        finish(WorkflowRunner(workspace, progress=console.print).resume(run_id))
+    with handle_errors(json_output):
+        runner = WorkflowRunner(
+            workspace, progress=(lambda _: None) if json_output else console.print
+        )
+        finish(runner.resume(run_id), json_output)
 
 
 @app.command()

@@ -1,7 +1,9 @@
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from enum import StrEnum
-from typing import Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from devsquad.models.base import Model
@@ -19,6 +21,44 @@ class ProviderName(StrEnum):
     MOCK = "mock"
     CODEX = "codex"
     CLAUDE = "claude_code"
+
+
+Money = Annotated[
+    Decimal, Field(ge=0, max_digits=24, decimal_places=16, allow_inf_nan=False)
+]
+ModelId = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$")]
+
+
+class Budget(Model):
+    max_calls: int | None = Field(default=None, ge=0)
+    max_tokens: int | None = Field(default=None, ge=0)
+    max_cost_usd: Money | None = None
+    max_seconds: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+
+class Price(Model):
+    """Opt-in flat USD rates per million tokens for one exact model."""
+
+    version: int = Field(ge=1)
+    provider: ProviderName
+    model: ModelId
+    source: str = Field(pattern=r"^https://[a-zA-Z0-9./_-]{1,180}$")
+    effective: date
+    expires: date
+    input: Money
+    cached: Money
+    creation: Money
+    output: Money
+
+    @property
+    def active(self) -> bool:
+        return self.effective <= datetime.now(UTC).date() < self.expires
+
+    @model_validator(mode="after")
+    def valid_interval(self) -> Self:
+        if self.expires <= self.effective or self.provider == ProviderName.MOCK:
+            raise ValueError("Invalid price interval or provider")
+        return self
 
 
 class AgentConfig(Model):
@@ -42,6 +82,9 @@ class Settings(BaseSettings):
     )
     agents: dict[Role, AgentConfig] = Field(default_factory=dict)
     workflow: Workflow = Field(default_factory=Workflow)
+    budget: Budget = Field(default_factory=Budget)
+    evaluation_budget: Budget = Field(default_factory=Budget)
+    pricing: list[Price] = Field(default_factory=list)
 
     def providers(
         self, override: ProviderName | None = None

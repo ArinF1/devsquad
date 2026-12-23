@@ -1,6 +1,8 @@
 import json
+import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated
 
@@ -8,6 +10,7 @@ import typer
 from pydantic_settings import SettingsError
 from rich.console import Console
 
+from devsquad.config.settings import Budget, Settings
 from devsquad.errors import SquadError
 
 console = Console(markup=False, highlight=False)
@@ -18,6 +21,45 @@ Project = Annotated[
     ),
 ]
 JsonOutput = Annotated[bool, typer.Option("--json", help="Emit machine-readable JSON.")]
+MaxCalls = Annotated[
+    int | None, typer.Option(help="Hard limit including retries and failed calls.")
+]
+MaxTokens = Annotated[
+    int | None, typer.Option(help="Stop after reported token usage reaches the limit.")
+]
+MaxCost = Annotated[
+    str | None,
+    typer.Option(help="Stop on estimated USD. One call can exceed this amount."),
+]
+MaxSeconds = Annotated[
+    float | None, typer.Option(help="Active time limit checked between operations.")
+]
+
+
+def load_settings(config: Path | None) -> Settings:
+    if config is None:
+        return Settings()
+    return Settings(
+        **tomllib.loads(config.read_text(encoding="utf-8"), parse_float=Decimal)
+    )
+
+
+def with_limits(
+    budget: Budget,
+    max_calls: int | None,
+    max_tokens: int | None,
+    max_cost_usd: str | None,
+    max_seconds: float | None,
+) -> Budget:
+    options = {
+        "max_calls": max_calls,
+        "max_tokens": max_tokens,
+        "max_cost_usd": max_cost_usd,
+        "max_seconds": max_seconds,
+    }
+    return Budget.model_validate(
+        budget.model_dump() | {k: v for k, v in options.items() if v is not None}
+    )
 
 
 @contextmanager

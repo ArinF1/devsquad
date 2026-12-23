@@ -1,10 +1,12 @@
+from contextlib import nullcontext
 from dataclasses import dataclass
 from importlib.resources import files
 from time import perf_counter
 
 from pydantic import ValidationError
 
-from devsquad.config.settings import Role
+from devsquad.budgets import Meter, Recorder
+from devsquad.config.settings import Budget, Role
 from devsquad.errors import (
     ProviderError,
     ProviderTimeout,
@@ -13,6 +15,7 @@ from devsquad.errors import (
 )
 from devsquad.models.base import Model
 from devsquad.models.telemetry import AgentCall, CallResult
+from devsquad.models.usage import ProviderResponse, Usage
 from devsquad.providers.base import Provider, Request
 from devsquad.tools.workspace import check_data
 
@@ -34,28 +37,14 @@ class Agent[Input: Model, Output: Model]:
         provider: Provider,
         retries: int,
         calls: list[AgentCall] | None = None,
+        recorder: Recorder | None = None,
     ) -> Output:
         started = perf_counter()
-        attempts: list[CallResult] = []
-        try:
-            return self._generate(context, provider, retries, attempts)
-        finally:
-            if calls is not None and attempts:
-                calls.append(
-                    AgentCall(
-                        role=self.role,
-                        duration_seconds=perf_counter() - started,
-                        attempts=attempts,
-                    )
-                )
-
-    def _generate(
-        self,
-        context: Input,
-        provider: Provider,
-        retries: int,
-        attempts: list[CallResult],
-    ) -> Output:
+        if recorder is None:
+            meter = Meter("workflow", Budget())
+            if calls is not None:
+                meter.calls = calls
+            recorder = Recorder([meter], lambda: None, {}, [], None, None)
         if "repository" in self.input_type.model_fields:
             self.require("snapshot")
         request = Request(
@@ -67,37 +56,62 @@ class Agent[Input: Model, Output: Model]:
             output_schema=self.output_type.model_json_schema(),
         )
         check_data(request.context.model_dump(mode="json"))
-        for attempt in range(retries + 1):
-            try:
-                raw = provider.generate(request)
-                if len(raw) > 500000:
-                    raise InvalidResponse("Response too large")
-                result = self.output_type.model_validate_json(raw, strict=True)
-                check_data(result.model_dump(mode="json"))
-            except (ValidationError, InvalidResponse):
-                attempts.append(CallResult.INVALID)
-                if attempt == retries:
-                    raise InvalidResponse(
-                        f"Invalid structured output from {self.role}"
-                    ) from None
-            except ProviderError as exc:
-                attempts.append(
-                    CallResult.TIMEOUT
-                    if isinstance(exc, ProviderTimeout)
-                    else CallResult.ERROR
-                )
-                if attempt == retries or not isinstance(exc, RetryableError):
-                    raise
-            except KeyboardInterrupt:
-                attempts.append(CallResult.INTERRUPTED)
-                raise
-            except WorkspaceError:
-                attempts.append(CallResult.BLOCKED)
-                raise
-            else:
-                attempts.append(CallResult.OK)
-                return result
-        raise AssertionError("Invalid retry count")
+        call = None
+        try:
+            for attempt in range(retries + 1):
+                with recorder.serial or nullcontext():
+                    call = recorder.reserve(self.role, call)
+                    usage: Usage | None = None
+                    outcome = CallResult.ERROR
+                    try:
+                        response = provider.generate(request)
+                        if isinstance(response, ProviderResponse):
+                            usage = response.usage
+                        result = self._validate(response)
+                    except (ValidationError, InvalidResponse):
+                        outcome = CallResult.INVALID
+                        if attempt == retries:
+                            raise InvalidResponse(
+                                f"Invalid structured output from {self.role}"
+                            ) from None
+                    except ProviderError as exc:
+                        usage = exc.usage or usage
+                        if isinstance(exc, ProviderTimeout):
+                            outcome = CallResult.TIMEOUT
+                        if attempt == retries or not isinstance(exc, RetryableError):
+                            if isinstance(exc, ProviderTimeout):
+                                raise ProviderTimeout("Provider timed out") from None
+                            raise ProviderError("Provider execution failed") from None
+                    except KeyboardInterrupt:
+                        outcome = CallResult.INTERRUPTED
+                        raise
+                    except WorkspaceError:
+                        outcome = CallResult.BLOCKED
+                        raise
+                    else:
+                        outcome = CallResult.OK
+                        return result
+                    finally:
+                        recorder.finish(call, outcome, usage)
+            raise AssertionError("Invalid retry count")
+        finally:
+            if call is not None:
+                recorder.complete(call, perf_counter() - started)
+
+    def _validate(self, response: str | ProviderResponse) -> Output:
+        if isinstance(response, ProviderResponse):
+            if response.status == "failed":
+                raise ProviderError("Provider execution failed")
+            if response.status == "invalid":
+                raise InvalidResponse("Invalid provider envelope")
+            raw = response.content
+        else:
+            raw = response
+        if not isinstance(raw, str) or len(raw) > 500000:
+            raise InvalidResponse("Invalid response")
+        result = self.output_type.model_validate_json(raw, strict=True)
+        check_data(result.model_dump(mode="json"))
+        return result
 
 
 class InvalidResponse(RetryableError):

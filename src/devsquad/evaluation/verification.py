@@ -1,6 +1,7 @@
 """The guest receives one input. Only this process knows the expected result."""
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
@@ -63,10 +64,15 @@ def check_case(task: Benchmark, case: Case, source: str, check: Check) -> None:
             check.outcome = "invalid_output"
 
 
-def verify(task: Benchmark, files: dict[str, str]) -> list[Check]:
+def verify(
+    task: Benchmark,
+    files: dict[str, str],
+    check_time: Callable[[], None] = lambda: None,
+) -> list[Check]:
     results = []
     for criterion in task.criteria:
         for index, case in enumerate(criterion.cases, 1):
+            check_time()
             check = Check(
                 criterion=criterion.description, case=index, outcome="missing_module"
             )

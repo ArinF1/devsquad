@@ -71,6 +71,8 @@ A task receives one success only when the workflow completes and every expected 
 | `infrastructure_failure` | Unavailable runner, workspace or execution failure, or incomplete verification evidence |
 | `provider_failure` | Failed provider check or call, including exhausted invalid responses |
 | `timeout` | Provider, QA or verification deadline reached without recovery |
+| `budget_exhausted` | A workflow or evaluation limit stopped work, including tasks denied before setup |
+| `measurement_unavailable` | A limit required unavailable telemetry or pricing |
 | `human_intervention` | Revision budget exhausted or a human decision stopped the workflow |
 | `skipped` | Interrupted task or remaining work after interruption |
 
@@ -103,7 +105,15 @@ uv run --extra qa devsquad metrics $run -w $demo --json
 | Retries | Additional generation attempts within one agent invocation. A revision starts a new invocation. |
 | Human decisions | Recorded approvals and rejections. A pending decision or exhausted revision budget also sets `intervention_required`. |
 
-Calls record roles and outcome sequences without provider transcripts. Old checkpoints retain their available inspection data. Missing historical timings and retry information stay unavailable even after a resume. The current CLI adapters supply no reliable token or billing data, so `tokens` and `estimated_cost_usd` are null.
+Calls record roles, ticket and revision context, outcome sequences and optional usage without provider transcripts. Old checkpoints retain their available inspection data. Missing historical timings and retry information stay unavailable even after a resume.
+
+## Read resource efficiency
+
+[Provider telemetry](provider-telemetry.md) defines token normalization, Decimal estimates, coverage counts and limits. `benchmark run --max-calls 6 --mock` shares six calls across the entire suite. Use `[budget]` in a trusted TOML file for per-workflow limits and `[evaluation_budget]` for the whole evaluation. The benchmark consumes those settings and optional pricing from `--config`. Only `--provider` can select live benchmark agents.
+
+Version 2 reports add the evaluation duration, balance and `summary.efficiency`. Provider success is the fraction of attempts with valid accepted responses. Retry overhead counts attempts after the first within each invocation. Budget exhaustion frequency counts tasks stopped by a limit over non-skipped tasks, including tasks blocked before setup. Unavailable measurements have their own outcome. All of these measures are secondary to independent verification.
+
+The per-success numerator includes work on failed and incorrect tasks. Divide each complete total by verified successes. Incomplete counters or zero successes give a null ratio. For a partially observed total, inspect `observed_tokens`, `observed_cost_usd` and their measurement counts. Reports lacking workflow records may omit efficiency entirely. Version 1 reports retain their original summaries. Compare the same task set, limits, mode and pricing assumptions. A simulated result provides no evidence of live token consumption, reliability or expenditure.
 
 ## Reproduce and compare
 

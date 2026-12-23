@@ -50,6 +50,20 @@ uv run --extra qa devsquad benchmark history
 
 The deliberately incorrect calculator passes its own smoke test and fails independent verification. Expect exit code 1. Use `benchmark report <evaluation-id>` and `benchmark compare <first-id> <second-id>` to inspect saved results. For an ordinary workflow use `metrics <run-id> -w $demo`. All these commands support `--json`. Mock results measure the evaluation pipeline. Live provider performance remains unverified.
 
+## Limit and measure a run
+
+[Provider telemetry](docs/provider-telemetry.md) tracks each attempt, including retries, rejected responses and failed work. Try the following in a fresh copy. The demo needs five calls. The four-call limit stops it during inspection with exit code 1 and stays exhausted on resume.
+
+```powershell
+$limited = Join-Path $env:TEMP ("devsquad-" + [guid]::NewGuid())
+Copy-Item -Recurse examples/demo $limited
+$r = uv run --extra qa devsquad run "Double an integer" --mock --max-calls 4 -w $limited --json | ConvertFrom-Json
+uv run --extra qa devsquad metrics $r.run_id -w $limited
+uv run --extra qa devsquad benchmark run --mock --max-calls 25
+```
+
+`--max-calls` applies to one workflow or the whole selected benchmark suite. `--max-seconds` checks active time between operations. `--max-tokens` and `--max-cost-usd` require measured usage and can overshoot by the crossing call. Missing required measurements block further calls. Estimates cannot guarantee a spending ceiling. Mock tokens and costs are unavailable. All limits default to unset.
+
 ## How the team works
 
 ```mermaid
@@ -171,6 +185,7 @@ Only resume trusted local runs. They reuse their stored providers and edit permi
 | Workflow result | Exit code | Next action |
 | --- | --- | --- |
 | `COMPLETED` | 0 | Review the generated files and reports. |
+| `FAILED` with `budget_exhausted` or `measurement_unavailable` | 1 | Inspect metrics and saved limits. Resume retains consumption. |
 | `FAILED` or `INTERRUPTED` | 1 | Resolve the cause and resume the saved run. |
 | `HUMAN_REVIEW_REQUIRED` | 2 | The revision budget is exhausted. Inspect the final attempt. |
 | `AWAITING_APPROVAL` | 3 | Inspect the diff, then approve or reject the batch. |

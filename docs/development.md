@@ -10,7 +10,11 @@ uv run --extra qa ruff check .
 uv run --extra qa ruff format --check .
 uv run --extra qa mypy src
 uv build --wheel
+uv run --extra qa devsquad benchmark run --mock
+uv run --extra qa devsquad benchmark run --mock --scenario incorrect
 ```
+
+The final command should exit with code 1 and classify all five tasks as incorrect. The other checks should exit with 0.
 
 The default suite (`uv run pytest -v`) uses deterministic mock providers, scripted guest responses and local subprocesses. It needs no authenticated AI tools. The separate sandbox checks exercise mixed unittest outcomes, a correction after real QA feedback, both benchmark scenarios and a candidate attempting to forge a passing verdict. Run both suites together with the command below.
 
@@ -38,6 +42,12 @@ Start with `tests/integration/test_workflow.py`. The scripted provider changes j
 
 Follow [the evaluation guide](evaluation.md) to compare a working and a faulty calculator. Start with `tests/integration/test_benchmark.py` for controlled failures, then `tests/sandbox_check.py` for real WASI execution. When changing a task contract, update its version, cases and mock examples together. Confirm that the deliberately faulty version still completes the graph and fails independent verification.
 
+## Trace a budget stop
+
+Follow the [offline telemetry walkthrough](provider-telemetry.md#try-it-without-inference). Inspect `tests/unit/test_telemetry.py` for synthetic CLI envelopes and cache arithmetic. Follow one reservation in `tests/integration/test_budgets.py` through `agents/base.py`, `budgets.py` and the checkpoint callback in `orchestration/graph.py`. The hard-crash test restores the bytes represented by the in-flight checkpoint. A normal exception would run cleanup and save a different state. The benchmark integration tests cover a shared evaluation limit and legacy summaries.
+
+When adding counters, use explicit missing values and test partially measured attempts. Keep real CLI streams, credentials and provider diagnostics out of fixtures. Confirm the adapter's numeric semantics with official documentation before changing any totals.
+
 ## Check provider selection and approvals
 
 Run `uv run devsquad doctor --provider mock --json` for a deterministic check that needs no external provider. To check a live configuration without sending prompts, use `uv run --extra qa devsquad doctor --config examples/providers.toml --json`. The latter requires both provider CLIs and WASI to exit successfully. In PowerShell, check `$LASTEXITCODE` immediately after either command.
@@ -51,6 +61,8 @@ Follow the [approval walkthrough](../README.md#review-file-changes-before-writin
 | Missing CLI or unsupported flags | Run `uv run devsquad doctor`. Install a current native executable on PATH. Windows shell wrappers are excluded. |
 | Authentication failed | Sign in with the vendor CLI outside DevSquad. Doctor checks capabilities only. |
 | Invalid structured output | Inspect the role prompt and Pydantic schema. The program discards raw provider output to avoid retaining sensitive details. |
+| Budget exhausted | Inspect `metrics` or `benchmark report`. A resume cannot replenish spent calls. |
+| Measurement unavailable | Check structured output in `doctor --json`, usage completeness and any pricing expiry. Mock calls do not report tokens or cost. |
 | Workspace changed | Compare the files with the saved manifest and backups. Preserve manual changes. Start a new run if the original snapshot cannot be restored safely. |
 | QA unavailable | Set `$run` and `$project` to the trusted run ID and workspace path. Run `uv run --extra qa devsquad resume $run -w $project`. |
 | Benchmark infrastructure failure | Use `uv run --extra qa devsquad benchmark report <evaluation-id> --json` to locate the failed stage. Verify WASI with the sandbox suite and start a fresh evaluation. |

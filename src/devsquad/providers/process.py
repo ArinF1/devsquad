@@ -6,9 +6,11 @@ import subprocess
 import sys
 import tempfile
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from pathlib import Path
 
 from devsquad.errors import ProviderError, ProviderTimeout
+from devsquad.models.usage import ProviderResponse
 
 from .base import Request
 
@@ -30,7 +32,13 @@ def executable(name: str) -> str:
     return binary
 
 
-def invoke(args: list[str], cwd: Path, timeout: int, prompt: str = "") -> str:
+def invoke(
+    args: list[str],
+    cwd: Path,
+    timeout: int,
+    prompt: str = "",
+    parse: Callable[[str], ProviderResponse] | None = None,
+) -> str:
     try:
         proc = subprocess.Popen(
             args,
@@ -59,23 +67,35 @@ def invoke(args: list[str], cwd: Path, timeout: int, prompt: str = "") -> str:
         if any(
             s in message for s in (b"auth", b"log in", b"login", b"401", b"api key")
         ):
-            raise ProviderError("Provider authentication failed")
-        if proc.returncode in (130, -2, -1073741510):
-            raise ProviderError("Provider cancelled")
-        raise ProviderError(f"Provider exited with code {proc.returncode}")
+            error = ProviderError("Provider authentication failed")
+        elif proc.returncode in (130, -2, -1073741510):
+            error = ProviderError("Provider cancelled")
+        else:
+            error = ProviderError(f"Provider exited with code {proc.returncode}")
+        if parse and stdout and len(stdout) <= 500000:
+            error.usage = parse(stdout.decode(errors="replace")).usage
+        raise error
     if len(stdout) > 500000:
         raise ProviderError("Response too large")
-    return stdout.decode(errors="replace").strip()
+    try:
+        return stdout.decode().strip()
+    except UnicodeError:
+        raise ProviderError("Invalid provider encoding") from None
 
 
 class CLIProvider(ABC):
     name: str
+    version: str | None = None
+    structured = False
 
     def __init__(self, timeout: int):
         self.timeout = timeout
 
     @abstractmethod
     def command(self, binary: str, cwd: Path) -> list[str]: ...
+
+    @abstractmethod
+    def parse(self, raw: str) -> ProviderResponse: ...
 
     def probe(self) -> str:
         """Check the CLI without supplying a prompt or entering a model session."""
@@ -85,19 +105,29 @@ class CLIProvider(ABC):
             version = invoke([binary, "--version"], cwd, 10)
             self.command(binary, cwd)
             # Never include paths or arbitrary CLI diagnostics in a report.
-            match = re.search(r"\b\d+\.\d+\.\d+(?:-[\w.-]+)?\b", version)
-            return match.group() if match else "unknown"
+            match = re.search(
+                r"\b\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)[.\d]*)?\b", version
+            )
+            return match.group() if match and len(match.group()) <= 64 else "unknown"
 
-    def generate(self, request: Request) -> str:
+    def generate(self, request: Request) -> str | ProviderResponse:
         with tempfile.TemporaryDirectory() as directory:
             cwd = Path(directory)
             args = self.command(executable(self.name), cwd)
-            return invoke(args, cwd, self.timeout, request.render())
+            raw = invoke(
+                args,
+                cwd,
+                self.timeout,
+                request.render(),
+                self.parse if self.structured else None,
+            )
+            return self.parse(raw) if self.structured else raw
+
+
+def supports(help_text: str, flag: str) -> bool:
+    return bool(re.search(r"(?<![\w-])" + re.escape(flag) + r"(?![\w-])", help_text))
 
 
 def require(help_text: str, *flags: str) -> None:
-    if not all(
-        re.search(r"(?<![\w-])" + re.escape(flag) + r"(?![\w-])", help_text)
-        for flag in flags
-    ):
+    if not all(supports(help_text, flag) for flag in flags):
         raise ProviderError("Installed CLI lacks required restrictions")

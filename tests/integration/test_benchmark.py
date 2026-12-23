@@ -1,12 +1,13 @@
 """Offline graph tests. The optional sandbox suite also exercises real guests."""
 
 import json
+from decimal import Decimal
 
 import pytest
 from typer.testing import CliRunner
 
 from devsquad.cli import app
-from devsquad.config.settings import ProviderName
+from devsquad.config.settings import Budget, ProviderName, Settings
 from devsquad.errors import (
     ProviderError,
     ProviderTimeout,
@@ -17,6 +18,7 @@ from devsquad.evaluation import runner, verification
 from devsquad.evaluation.benchmarks import BENCHMARKS
 from devsquad.evaluation.scoring import Outcome, compare, score, summarize
 from devsquad.evaluation.storage import EvaluationStore
+from devsquad.models.usage import ProviderResponse, Usage
 from devsquad.providers.benchmark_mock import BenchmarkMock
 from devsquad.providers.codex import Codex
 from devsquad.tools import testing
@@ -233,6 +235,15 @@ def test_saved_success_needs_complete_evidence(tmp_path):
         store.load(report.id)
 
 
+def test_comparison_cannot_use_unsubstantiated_tokens(tmp_path):
+    store = EvaluationStore(tmp_path)
+    report = runner.evaluate([TASK])
+    report.results[0].metrics.tokens = 123
+    store.save(report)
+    with pytest.raises(WorkspaceError, match="usage"):
+        store.load(report.id)
+
+
 def test_benchmark_cli_json_and_tables(tmp_path, monkeypatch):
     monkeypatch.setenv("DEVSQUAD_AGENTS__ARCHITECT__PROVIDER", "codex")
 
@@ -265,3 +276,100 @@ def test_benchmark_cli_json_and_tables(tmp_path, monkeypatch):
         "run", "--provider", "codex", "--scenario", "incorrect", expected=1
     )
     assert "error" in cli("report", "../bad", expected=1)
+
+
+def test_evaluation_budget_survives_task_boundaries(tmp_path):
+    command = [
+        "benchmark",
+        "run",
+        "--mock",
+        "--max-calls",
+        "6",
+        "-w",
+        str(tmp_path),
+        "--json",
+    ]
+    result = CliRunner().invoke(app, command)
+    assert result.exit_code == 1
+    data = json.loads(result.output)
+    report = EvaluationStore(tmp_path).load(data["id"])
+    assert report.results[0].outcome == Outcome.SUCCESS
+    assert report.results[1].metrics.usage.total.calls == 1
+    assert all(r.outcome == Outcome.BUDGET for r in report.results[1:])
+    assert report.summary.efficiency.budget_exhaustion_rate == 0.8
+    assert (
+        report.summary.efficiency.total.calls == 6
+        and report.budget.remaining_calls == 0
+    )
+    assert report.summary.efficiency.tokens_per_success is None
+
+
+def test_synthetic_efficiency_needs_success_and_complete_usage(monkeypatch, tmp_path):
+    generate = BenchmarkMock.generate
+
+    def measured(self, request):
+        return ProviderResponse(
+            content=generate(self, request),
+            usage=Usage(
+                provider="mock",
+                source="synthetic",
+                input_tokens=5,
+                output_tokens=2,
+                reported_cost_usd=Decimal("0.001"),
+            ),
+        )
+
+    monkeypatch.setattr(BenchmarkMock, "generate", measured)
+    priced = runner.evaluate(
+        [TASK, BENCHMARKS["tasks"]],
+        settings=Settings(evaluation_budget=Budget(max_tokens=42)),
+    )
+    assert priced.results[1].outcome == Outcome.BUDGET
+    data = priced.summary.efficiency
+    assert data.tokens_per_success == 42 and data.estimated_usd_per_success == Decimal(
+        "0.006"
+    )
+    assert data.unsuccessful_tasks.tokens == 7 and data.total.synthetic == 6
+    store = EvaluationStore(tmp_path)
+    store.save(priced)
+    assert store.load(priced.id) == priced
+    bad = runner.evaluate([TASK], scenario="incorrect")
+    assert bad.summary.efficiency.estimated_usd_per_success is None
+    assert bad.summary.efficiency.tokens_per_success is None
+    assert bad.summary.efficiency.unsuccessful_tasks.tokens == 35
+    assert compare(priced, bad)[0].second_estimated_usd == Decimal("0.005")
+
+
+def test_legacy_report_stays_unmeasured(tmp_path):
+    report = runner.evaluate([TASK])
+    store = EvaluationStore(tmp_path)
+    store.save(report)
+    raw = json.loads(store.path(report.id).read_bytes())
+    del raw["schema_version"], raw["budget"], raw["duration_seconds"]
+    summary = raw["summary"]
+    del (
+        summary["efficiency"],
+        summary["outcomes"]["budget_exhausted"],
+        summary["outcomes"]["measurement_unavailable"],
+    )
+    metrics = raw["results"][0]["metrics"]
+    del metrics["usage"], metrics["budget"], metrics["failure"]
+    for call in metrics["agent_calls"]:
+        del call["usage"], call["ticket"], call["cycle"]
+    store.path(report.id).write_text(json.dumps(raw))
+    legacy = store.load(report.id)
+    assert (
+        legacy.summary.efficiency is None and legacy.results[0].metrics.tokens is None
+    )
+    assert legacy.summary.task_completion_rate == 1
+
+
+def test_evaluation_duration_zero_stops_before_setup(monkeypatch):
+    monkeypatch.setattr(
+        runner.WorkflowRunner, "start", lambda *_: pytest.fail("unexpected workflow")
+    )
+    report = runner.evaluate(
+        [TASK], settings=Settings(evaluation_budget=Budget(max_seconds=0))
+    )
+    assert report.results[0].outcome == Outcome.BUDGET
+    assert report.summary.efficiency.total.calls == 0

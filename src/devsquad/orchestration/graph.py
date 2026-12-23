@@ -3,18 +3,19 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
-from time import perf_counter
 
 from langgraph.graph import START, StateGraph
 from langsmith import tracing_context
 
 from devsquad.agents import team
+from devsquad.budgets import BudgetStop, Meter, Recorder
 from devsquad.config.settings import ProviderName, Role, Settings
 from devsquad.errors import ProviderError, ProviderTimeout, SquadError, WorkspaceError
 from devsquad.models.implementation import FileChange
-from devsquad.models.telemetry import Telemetry
+from devsquad.models.telemetry import CallResult, Telemetry
 from devsquad.providers.base import Provider
 from devsquad.providers.diagnostics import check_providers, provider
+from devsquad.providers.process import CLIProvider
 from devsquad.tools.testing import execute
 from devsquad.tools.workspace import Workspace, check_text, digest, is_test, safe_child
 
@@ -38,12 +39,14 @@ class WorkflowRunner:
         progress: Callable[[str], None] = lambda _: None,
         *,
         force_sandbox: bool = False,
+        evaluation: Meter | None = None,
     ):
         self.workspace = Workspace(root)
         self.store = Store(self.workspace)
         self.overrides = overrides or {}
         self.progress = progress
         self.force_sandbox = force_sandbox
+        self.evaluation = evaluation
 
     def start(
         self,
@@ -56,7 +59,9 @@ class WorkflowRunner:
         check_text(request)
         with self.store.lock():
             state = Run(
-                telemetry=Telemetry(),
+                telemetry=Telemetry(schema_version=2),
+                budget=settings.budget,
+                pricing=settings.pricing,
                 request=request,
                 workflow=settings.workflow,
                 providers=settings.providers(override),
@@ -77,6 +82,9 @@ class WorkflowRunner:
                 Status.REJECTED,
             ):
                 return state
+            if state.status == Status.RUNNING and state.telemetry:
+                # The process vanished between commits. The last interval is unknowable.
+                state.telemetry.duration_complete = False
             state.status = Status.RUNNING
             state.error = None
             state.failure = None
@@ -109,14 +117,21 @@ class WorkflowRunner:
             return self._run(state) if approve else state
 
     def _run(self, state: Run) -> Run:
-        started = perf_counter()
-        elapsed = state.telemetry.duration_seconds if state.telemetry else 0
+        meter = Meter(
+            "workflow",
+            state.budget,
+            state.telemetry.duration_seconds if state.telemetry else 0,
+        )
+        meters = [meter] if self.evaluation is None else [meter, self.evaluation]
+        if state.telemetry:
+            for call in state.telemetry.calls:
+                if call.attempts[-1] == CallResult.PENDING:
+                    call.attempts[-1] = CallResult.INTERRUPTED
+                    state.telemetry.duration_complete = False
 
         def record_duration(current: Run) -> None:
             if current.telemetry:
-                current.telemetry.duration_seconds = elapsed + (
-                    perf_counter() - started
-                )
+                current.telemetry.duration_seconds = meter.elapsed
 
         clients = {
             r: self.overrides.get(r)
@@ -135,8 +150,31 @@ class WorkflowRunner:
             log(f"{state.step} | ticket {state.index + 1} | revision {state.cycle}")
             # Commit a complete node or keep the last valid checkpoint.
             updated = state.model_copy(deep=True)
+            if updated.telemetry:
+                updated.telemetry.schema_version = 2
+                meter.calls = updated.telemetry.calls
+
+            def persist() -> None:
+                # The previous node is still authoritative until _step succeeds.
+                record_duration(updated)
+                state.telemetry = updated.telemetry
+                self.store.checkpoint(state)
+
+            shared = updated.step in (Step.PRODUCT, Step.ARCHITECT)
+            recorder = Recorder(
+                meters,
+                persist,
+                updated.providers,
+                updated.pricing,
+                None if shared else updated.current.id,
+                None if shared else updated.cycle,
+            )
             try:
-                self._step(updated, clients)
+                for limit in meters:
+                    limit.check_time()
+                self._step(updated, clients, recorder)
+                for limit in meters:
+                    limit.check_time()
                 record_duration(updated)
                 self.store.save(updated)
             except BaseException:
@@ -154,6 +192,22 @@ class WorkflowRunner:
             graph.add_node(step.value, advance, input_schema=Run)
             graph.add_conditional_edges(step.value, route)
         try:
+            if not state.telemetry and any(
+                v is not None for v in state.budget.model_dump().values()
+            ):
+                raise BudgetStop("workflow", "history", missing=True)
+            if (
+                state.budget.max_seconds is not None
+                and state.telemetry
+                and not state.telemetry.duration_complete
+            ):
+                raise BudgetStop("workflow", "duration", missing=True)
+            if state.budget.max_seconds is not None:
+                self.store.checkpoint(state)
+            if state.telemetry:
+                meter.calls = state.telemetry.calls
+            for limit in meters:
+                limit.check(before=state.step not in (Step.WRITE, Step.EVALUATE))
             # Catch a missing downstream CLI before the first billable request.
             checks = check_providers(
                 {
@@ -169,6 +223,24 @@ class WorkflowRunner:
                 if any(c.name == "WASI QA" and not c.available for c in checks):
                     raise SquadError(" | ".join(errors))
                 raise ProviderError(" | ".join(errors))
+            for role, client in clients.items():
+                if role in self.overrides:
+                    continue
+                name = state.providers[role]
+                check = next(c for c in checks if c.name == name)
+                if isinstance(client, CLIProvider) and check.version != "unknown":
+                    client.version = check.version
+                for limit in meters:
+                    if limit.needs_usage and not check.structured_output:
+                        raise BudgetStop(limit.scope, f"{name} usage", missing=True)
+                    elif (
+                        limit.limits.max_cost_usd is not None
+                        and name == ProviderName.CODEX
+                        and not any(
+                            p.provider == name and p.active for p in state.pricing
+                        )
+                    ):
+                        raise BudgetStop(limit.scope, f"{name} pricing", missing=True)
             # Even a globally configured LangSmith client must not upload repository data.
             with tracing_context(enabled=False):
                 graph.compile().invoke(
@@ -182,7 +254,9 @@ class WorkflowRunner:
             state.status = Status.INTERRUPTED
         except (SquadError, ValueError, RuntimeError, OSError) as exc:
             state.status = Status.FAILED
-            if isinstance(exc, ProviderTimeout):
+            if isinstance(exc, BudgetStop):
+                state.failure = exc.kind
+            elif isinstance(exc, ProviderTimeout):
                 state.failure = "timeout"
             elif isinstance(exc, ProviderError):
                 state.failure = "provider_failure"
@@ -240,10 +314,9 @@ class WorkflowRunner:
         state.approved_proposal = None
         return True
 
-    def _step(self, s: Run, clients: dict[Role, Provider]) -> None:
+    def _step(self, s: Run, clients: dict[Role, Provider], recorder: Recorder) -> None:
         repo = self.workspace.snapshot()
         retries = s.workflow.retries
-        calls = s.telemetry.calls if s.telemetry else None
         if s.step not in (Step.WRITE, Step.EVALUATE) and manifest(repo) != s.manifest:
             raise WorkspaceError("Workspace changed since checkpoint")
         match s.step:
@@ -252,7 +325,7 @@ class WorkflowRunner:
                     team.Feature(request=s.request),
                     clients[Role.PRODUCT],
                     retries,
-                    calls,
+                    recorder=recorder,
                 )
                 s.tickets = backlog.tickets
                 s.step = Step.ARCHITECT
@@ -261,7 +334,7 @@ class WorkflowRunner:
                     team.DesignInput(tickets=s.tickets, repository=repo),
                     clients[Role.ARCHITECT],
                     retries,
-                    calls,
+                    recorder=recorder,
                 )
                 s.step = Step.BUILD
             case Step.BUILD:
@@ -285,7 +358,7 @@ class WorkflowRunner:
                     ],
                 )
                 s.implementation = team.developer.run(
-                    build, clients[Role.DEVELOPER], retries, calls
+                    build, clients[Role.DEVELOPER], retries, recorder=recorder
                 )
                 self.workspace.validate(s.implementation.files, False)
                 s.step = Step.WRITE
@@ -294,7 +367,7 @@ class WorkflowRunner:
                 if self._apply(s, repo, s.implementation.files, False):
                     s.step = Step.INSPECT
             case Step.INSPECT:
-                self._inspect(s, repo, clients)
+                self._inspect(s, repo, clients, recorder)
                 s.step = Step.EVALUATE
             case Step.EVALUATE:
                 attempt = s.attempts[-1]
@@ -312,7 +385,11 @@ class WorkflowRunner:
                     evaluate(s)
 
     def _inspect(
-        self, s: Run, repo: dict[str, str], clients: dict[Role, Provider]
+        self,
+        s: Run,
+        repo: dict[str, str],
+        clients: dict[Role, Provider],
+        recorder: Recorder,
     ) -> None:
         assert s.implementation and s.architecture
         context = team.Inspection(
@@ -325,16 +402,19 @@ class WorkflowRunner:
         with ThreadPoolExecutor(
             max_workers=2 if s.workflow.parallel_reviews else 1
         ) as pool:
-            calls = s.telemetry.calls if s.telemetry else None
             qa = pool.submit(
-                team.qa.run, context, clients[Role.QA], s.workflow.retries, calls
+                team.qa.run,
+                context,
+                clients[Role.QA],
+                s.workflow.retries,
+                recorder=recorder,
             )
             review = pool.submit(
                 team.reviewer.run,
                 context,
                 clients[Role.REVIEW],
                 s.workflow.retries,
-                calls,
+                recorder=recorder,
             )
             plan = qa.result()
             verdict = review.result()

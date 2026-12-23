@@ -4,12 +4,33 @@ import re
 import subprocess
 from pathlib import Path
 
+from devsquad.budgets import balance
+from devsquad.config.settings import Role
 from devsquad.errors import ProviderError, WorkspaceError
 from devsquad.orchestration.storage import Store
 from devsquad.providers.process import executable
 from devsquad.tools.workspace import Workspace, atomic_write, check_data, safe_child
 
+from .metrics import Metrics, breakdown
 from .scoring import Evaluation, Outcome, score, summarize
+
+
+def _check_usage(metrics: Metrics) -> None:
+    if (
+        metrics.agent_calls is None
+        or metrics.budget is None
+        or set(metrics.providers) != set(Role)
+    ):
+        raise WorkspaceError("Missing workflow telemetry")
+    usage = breakdown(metrics.agent_calls, metrics.providers)
+    if (
+        metrics.usage != usage
+        or metrics.tokens != usage.total.tokens
+        or metrics.estimated_cost_usd != usage.total.estimated_cost_usd
+        or metrics.budget
+        != balance(metrics.budget.limits, usage.total, metrics.duration_seconds)
+    ):
+        raise WorkspaceError("Inconsistent workflow usage")
 
 
 def source_revision() -> str | None:
@@ -66,12 +87,22 @@ class EvaluationStore:
         check_data(report.model_dump(mode="json"))
         if (
             report.id != evaluation_id
-            or report.summary != summarize(report.results)
+            or report.summary
+            != summarize(report.results, legacy=report.schema_version == 1)
             or report.simulated != (report.provider == "mock")
             or len({r.benchmark for r in report.results}) != len(report.results)
         ):
             raise WorkspaceError("Invalid evaluation metadata")
+        efficiency = report.summary.efficiency
+        if efficiency and (
+            report.budget is None
+            or report.budget
+            != balance(report.budget.limits, efficiency.total, report.duration_seconds)
+        ):
+            raise WorkspaceError("Inconsistent evaluation budget")
         for result in report.results:
+            if report.schema_version == 2 and result.metrics:
+                _check_usage(result.metrics)
             if result.outcome not in (Outcome.SUCCESS, Outcome.INCORRECT):
                 continue
             if score(result) != (result.outcome, result.criteria_met):

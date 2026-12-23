@@ -60,7 +60,7 @@ Rejection ends the run without rolling back earlier batches. The human decision 
 
 ## Providers and boundaries
 
-`Provider.generate(Request) -> str` is the integration point. The request contains a Markdown role prompt, typed input and a JSON Schema. Each response must pass strict Pydantic validation, including rejection of unknown fields. Only timeouts and invalid structured responses qualify for bounded retries. The CLI adapters start an ephemeral process in a temporary directory, pass input over stdin, and suppress raw provider diagnostics. Tool flags are checked before model calls.
+`Provider.generate(Request) -> str | ProviderResponse` is the integration point. The request contains a Markdown role prompt, typed input and a JSON Schema. Adapters decode vendor envelopes into content and normalized usage. Text-only providers remain supported. Each answer must pass strict Pydantic validation, including rejection of unknown fields. Only timeouts and invalid structured responses qualify for bounded retries. The CLI adapters start an ephemeral process in a temporary directory, pass input over stdin, and suppress raw provider diagnostics. Tool flags are checked before model calls.
 
 DevSquad checks role permissions before supplying a repository snapshot, executing tests or applying proposals. The restricted provider process, response type and workspace rules enforce additional boundaries. Only a developer proposal reaches the source writer. QA can add new `tests/test_*.py` files. It cannot replace earlier tests, even ones created in this run. No agent chooses a shell command. The reviewer has no write path.
 
@@ -68,7 +68,9 @@ Live and benchmark QA mount a temporary copy of visible Python sources read-only
 
 ## Measurement and independent verification
 
-`Agent.run` records elapsed time and the sequence of provider attempt outcomes. The graph checkpoints these observations, including calls made in a failed step, and accumulates active time across resumes. A failed step still rolls back its domain changes. Older checkpoints have no telemetry and remain readable. `evaluation/metrics.py` derives counts and rates from the checkpoint without asking another agent to interpret the run.
+`Agent.run` records elapsed time per invocation and outcomes and available usage per attempt. [Provider telemetry](provider-telemetry.md) explains the normalized fields and failure modes. A recorder shared by QA and review locks admission across workflow and evaluation limits. It checkpoints a reservation before dispatch, then saves the result against the previous valid domain state. The graph commits domain changes only after the step succeeds. Active time and consumption carry across resumes. A hard crash can leave an interrupted reservation and an unknown timing interval.
+
+Call-only budgets allow concurrent inference. Token or estimated-cost caps serialize attempts until counters arrive. A measurement gap blocks work that requires that measurement. The accounting functions supply both enforcement and reporting. `evaluation/metrics.py` groups observations by agent, provider, ticket and retry. Earlier checkpoints with outcome sequences or no telemetry remain readable.
 
 `benchmark_cli.py` starts the [evaluation runner](evaluation.md), which supplies a disposable workspace and calls the same graph. The graph's `evaluate` node still decides whether a ticket moves forward. Only after the graph finishes does the independent verifier get the final target file. It starts a fresh WASI guest per case and checks the returned value on the host. Expected values, scoring code and reports stay outside the workspace. The evaluation store retains results separately from resumable workflow state.
 

@@ -1,5 +1,9 @@
 """Derive measurements from trusted workflow records without parsing agent prose."""
 
+from decimal import Decimal
+
+from devsquad.accounting import Totals, totals
+from devsquad.budgets import Balance, balance
 from devsquad.config.settings import ProviderName, Role
 from devsquad.models.base import Model
 from devsquad.models.telemetry import AgentCall, CallResult
@@ -19,6 +23,46 @@ class Inspection(Model):
     failed: int | None
     errors: int | None
     skipped: int | None
+
+
+class Breakdown(Model):
+    total: Totals
+    retries: Totals
+    unsuccessful: Totals
+    by_agent: dict[Role, Totals]
+    by_provider: dict[ProviderName, Totals]
+    by_ticket: dict[str, Totals]
+    shared: Totals
+    agent_seconds: dict[Role, float | None]
+
+
+def breakdown(calls: list[AgentCall], providers: dict[Role, ProviderName]) -> Breakdown:
+    agents = {role: [c for c in calls if c.role == role] for role in Role}
+    tickets = sorted({c.ticket for c in calls if c.ticket is not None})
+    return Breakdown(
+        total=totals(calls),
+        retries=totals(calls, retries=True),
+        unsuccessful=totals(calls, failed=True),
+        by_agent={role: totals(group) for role, group in agents.items() if group},
+        by_provider={
+            name: totals([c for c in calls if providers[c.role] == name])
+            for name in sorted({providers[c.role] for c in calls})
+        },
+        by_ticket={
+            ticket: totals([c for c in calls if c.ticket == ticket])
+            for ticket in tickets
+        },
+        shared=totals([c for c in calls if c.ticket is None]),
+        agent_seconds={
+            role: None
+            if any(c.duration_seconds is None for c in group)
+            else sum(
+                c.duration_seconds for c in group if c.duration_seconds is not None
+            )
+            for role, group in agents.items()
+            if group
+        },
+    )
 
 
 class Metrics(Model):
@@ -41,9 +85,11 @@ class Metrics(Model):
     provider_errors: int | None = None
     invalid_responses: int | None = None
     retries: int | None = None
-    # Current adapters expose only response text.
+    usage: Breakdown | None = None
+    budget: Balance | None = None
+    failure: str | None = None
     tokens: int | None = None
-    estimated_cost_usd: float | None = None
+    estimated_cost_usd: Decimal | None = None
     acceptance_criteria_coverage: float | None = None
 
 
@@ -79,6 +125,7 @@ def measure(run: Run) -> Metrics:
     metrics = Metrics(
         run_id=run.id,
         status=run.status,
+        failure=run.failure,
         providers=run.providers,
         simulated=run.simulated,
         tickets=tickets,
@@ -101,7 +148,13 @@ def measure(run: Run) -> Metrics:
         calls = run.telemetry.calls
         outcomes = [result for call in calls for result in call.attempts]
         metrics.agent_calls = calls
-        metrics.duration_seconds = run.telemetry.duration_seconds
+        if run.telemetry.duration_complete and CallResult.PENDING not in outcomes:
+            metrics.duration_seconds = run.telemetry.duration_seconds
+        usage = breakdown(calls, run.providers)
+        metrics.usage = usage
+        metrics.tokens = usage.total.tokens
+        metrics.estimated_cost_usd = usage.total.estimated_cost_usd
+        metrics.budget = balance(run.budget, usage.total, metrics.duration_seconds)
         metrics.provider_errors = sum(
             o in (CallResult.ERROR, CallResult.TIMEOUT) for o in outcomes
         )
