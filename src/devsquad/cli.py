@@ -1,17 +1,14 @@
 import json
 import tomllib
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated
 
 import typer
-from pydantic_settings import SettingsError
-from rich.console import Console
 from rich.table import Table
 
+from devsquad.benchmark_cli import benchmark, metrics
+from devsquad.cli_common import Project, console, handle_errors
 from devsquad.config.settings import ProviderName, Settings
-from devsquad.errors import SquadError
 from devsquad.orchestration.graph import WorkflowRunner
 from devsquad.orchestration.state import Run, Status, Step
 from devsquad.orchestration.storage import Store
@@ -23,28 +20,8 @@ app = typer.Typer(
     pretty_exceptions_enable=False,
     help="Local development team for Python projects.",
 )
-console = Console(markup=False, highlight=False)
-Project = Annotated[
-    Path,
-    typer.Option(
-        "--workspace", "-w", file_okay=False, help="Existing target directory."
-    ),
-]
-
-
-@contextmanager
-def handle_errors() -> Iterator[None]:
-    try:
-        yield
-    except SquadError as exc:
-        console.print(str(exc), style="red")
-        raise typer.Exit(1) from None
-    except (ValueError, SettingsError, OSError) as exc:
-        console.print(
-            f"Invalid input, configuration or workspace ({type(exc).__name__})",
-            style="red",
-        )
-        raise typer.Exit(1) from None
+app.add_typer(benchmark, name="benchmark")
+app.command()(metrics)
 
 
 def summary(state: Run) -> None:

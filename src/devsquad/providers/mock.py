@@ -1,4 +1,4 @@
-"""Offline demonstration. These are the only fixed agent responses."""
+"""Fixed responses for the offline doubling demonstration."""
 
 from devsquad.config.settings import Role
 from devsquad.models.architecture import Architecture

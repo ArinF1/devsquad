@@ -3,18 +3,18 @@
 Use Python 3.12 or later and uv. All commands below run from the project root in PowerShell.
 
 ```powershell
-uv sync
-uv run pytest -v
-uv run ruff check .
-uv run ruff format --check .
-uv run mypy src
+uv sync --extra qa
+uv run --extra qa pytest -v
+uv run --extra qa pytest -v tests/sandbox_check.py
+uv run --extra qa ruff check .
+uv run --extra qa ruff format --check .
+uv run --extra qa mypy src
 uv build --wheel
 ```
 
-The default suite uses deterministic mock providers. It exercises subprocess handling with local Python programs. It does not need authenticated AI tools. The optional sandbox integration checks verify a mixed suite with one pass, one failure, one error and one skip. They also run an intentionally broken implementation, deliver its failures to a scripted developer, then verify the correction against the same tests.
+The default suite (`uv run pytest -v`) uses deterministic mock providers, scripted guest responses and local subprocesses. It needs no authenticated AI tools. The separate sandbox checks exercise mixed unittest outcomes, a correction after real QA feedback, both benchmark scenarios and a candidate attempting to forge a passing verdict. Run both suites together with the command below.
 
 ```powershell
-uv run --extra qa pytest -v tests/sandbox_check.py
 uv run --extra qa pytest -q tests/unit tests/integration tests/sandbox_check.py
 ```
 
@@ -34,6 +34,10 @@ Get-Content "$demo\.devsquad\runs\*\test_report.json"
 
 Start with `tests/integration/test_workflow.py`. The scripted provider changes just one mock response so you can see exactly which event causes a revision. Follow the ticket from `models/task.py` to `agents/team.py`, then through `orchestration/state.py`, `routing.py` and `graph.py`. Read the provider code last.
 
+## Trace a benchmark
+
+Follow [the evaluation guide](evaluation.md) to compare a working and a faulty calculator. Start with `tests/integration/test_benchmark.py` for controlled failures, then `tests/sandbox_check.py` for real WASI execution. When changing a task contract, update its version, cases and mock examples together. Confirm that the deliberately faulty version still completes the graph and fails independent verification.
+
 ## Check provider selection and approvals
 
 Run `uv run devsquad doctor --provider mock --json` for a deterministic check that needs no external provider. To check a live configuration without sending prompts, use `uv run --extra qa devsquad doctor --config examples/providers.toml --json`. The latter requires both provider CLIs and WASI to exit successfully. In PowerShell, check `$LASTEXITCODE` immediately after either command.
@@ -49,6 +53,7 @@ Follow the [approval walkthrough](../README.md#review-file-changes-before-writin
 | Invalid structured output | Inspect the role prompt and Pydantic schema. The program discards raw provider output to avoid retaining sensitive details. |
 | Workspace changed | Compare the files with the saved manifest and backups. Preserve manual changes. Start a new run if the original snapshot cannot be restored safely. |
 | QA unavailable | Set `$run` and `$project` to the trusted run ID and workspace path. Run `uv run --extra qa devsquad resume $run -w $project`. |
+| Benchmark infrastructure failure | Use `uv run --extra qa devsquad benchmark report <evaluation-id> --json` to locate the failed stage. Verify WASI with the sandbox suite and start a fresh evaluation. |
 | Awaiting approval | Use `diff` to get the current proposal ID. Each changed batch has its own ID. Resuming leaves the decision pending. |
 | Human review required | The revision budget is exhausted. Inspect the attempts in `state.json` before starting a new run. |
 | Test import errors | Use standard-library unittest tests named `tests/test_*.py`. The sandbox sees project root and src, with no host virtual environment. |

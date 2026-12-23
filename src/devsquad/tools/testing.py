@@ -7,7 +7,7 @@ import tempfile
 from importlib import import_module
 from pathlib import Path
 
-from devsquad.errors import SquadError
+from devsquad.errors import SandboxTimeout, SquadError
 from devsquad.models.testing import TestPlan, TestReport
 from devsquad.providers.mock import SOURCE, TEST
 
@@ -67,7 +67,17 @@ def demo(files: dict[str, str], cwd: Path, timeout: int) -> bytes:
     ).stdout
 
 
-def sandbox(files: dict[str, str], cwd: Path, timeout: int) -> bytes:
+class GuestError(SquadError):
+    """The guest ran but exited abnormally or exceeded its output limit."""
+
+
+def run_guest(
+    files: dict[str, str],
+    cwd: Path,
+    timeout: int,
+    program: str,
+    stdin: bytes | None = None,
+) -> bytes:
     try:
         wasi = import_module("wasi_python")
     except ImportError:
@@ -78,15 +88,22 @@ def sandbox(files: dict[str, str], cwd: Path, timeout: int) -> bytes:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content.encode())
     result = wasi.run(
-        ["-c", GUEST],
+        ["-c", program],
+        stdin=stdin,
         grants=[wasi.Grant(cwd, "/project")],
         import_path=["/project", "/project/src"],
         deadline_s=timeout,
         output_bytes=64000,
     )
+    if result.trapped == "deadline":
+        raise SandboxTimeout("Sandbox deadline exceeded")
     if result.exit_code != 0 or result.trapped or result.truncated:
-        raise SquadError("Sandbox test command failed or timed out")
+        raise GuestError("Sandbox command failed or exceeded its limits")
     return bytes(result.stdout)
+
+
+def sandbox(files: dict[str, str], cwd: Path, timeout: int) -> bytes:
+    return run_guest(files, cwd, timeout, GUEST)
 
 
 def execute(
@@ -131,6 +148,9 @@ def execute(
             report.outcome = "SKIPPED"
         else:
             report.outcome = "PASSED"
+    except (SandboxTimeout, subprocess.TimeoutExpired):
+        report.timed_out = True
+        report.execution_error = "Test execution timed out"
     except SquadError as exc:
         report.execution_error = str(exc)
     except (

@@ -10,5 +10,13 @@ class RetryableError(ProviderError):
     pass
 
 
+class ProviderTimeout(RetryableError):
+    pass
+
+
+class SandboxTimeout(SquadError):
+    pass
+
+
 class WorkspaceError(SquadError):
     pass
