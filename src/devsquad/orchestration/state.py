@@ -1,5 +1,5 @@
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from pydantic import Field
@@ -10,6 +10,7 @@ from devsquad.models.base import Model, Text
 from devsquad.models.implementation import Implementation
 from devsquad.models.review import Review
 from devsquad.models.task import Ticket
+from devsquad.models.telemetry import Telemetry
 from devsquad.models.testing import TestPlan, TestReport
 
 
@@ -63,6 +64,10 @@ class Run(Model):
     manifest: dict[str, str] = Field(default_factory=dict)
     owned: list[str] = Field(default_factory=list)
     error: str | None = None
+    failure: Literal["provider_failure", "infrastructure_failure", "timeout"] | None = (
+        None
+    )
+    telemetry: Telemetry | None = None
     events: list[str] = Field(default_factory=list)
 
     @property

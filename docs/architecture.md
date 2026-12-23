@@ -64,7 +64,13 @@ Rejection ends the run without rolling back earlier batches. The human decision 
 
 DevSquad checks role permissions before supplying a repository snapshot, executing tests or applying proposals. The restricted provider process, response type and workspace rules enforce additional boundaries. Only a developer proposal reaches the source writer. QA can add new `tests/test_*.py` files. It cannot replace earlier tests, even ones created in this run. No agent chooses a shell command. The reviewer has no write path.
 
-Live QA mounts a temporary copy of visible Python sources read-only at `/project` inside WASI. A fixed Python unittest harness collects assertions, errors, skipped tests and counts. The host computes the outcome. Missing infrastructure or malformed results fail closed. There is no host interpreter fallback for generated code. Offline QA verifies that the two demo files match bundled constants and runs only those constants with an isolated Python subprocess.
+Live and benchmark QA mount a temporary copy of visible Python sources read-only at `/project` inside WASI. A fixed Python unittest harness collects assertions, errors, skipped tests and counts. The host computes the outcome. Missing infrastructure or malformed results fail closed. There is no host interpreter fallback for generated code. The ordinary mock demo verifies that the two demo files match bundled constants and runs only those constants with an isolated Python subprocess.
+
+## Measurement and independent verification
+
+`Agent.run` records elapsed time and the sequence of provider attempt outcomes. The graph checkpoints these observations, including calls made in a failed step, and accumulates active time across resumes. A failed step still rolls back its domain changes. Older checkpoints have no telemetry and remain readable. `evaluation/metrics.py` derives counts and rates from the checkpoint without asking another agent to interpret the run.
+
+`benchmark_cli.py` starts the [evaluation runner](evaluation.md), which supplies a disposable workspace and calls the same graph. The graph's `evaluate` node still decides whether a ticket moves forward. Only after the graph finishes does the independent verifier get the final target file. It starts a fresh WASI guest per case and checks the returned value on the host. Expected values, scoring code and reports stay outside the workspace. The evaluation store retains results separately from resumable workflow state.
 
 ## Extending the team
 

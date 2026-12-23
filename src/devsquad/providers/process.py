@@ -8,7 +8,7 @@ import tempfile
 from abc import ABC, abstractmethod
 from pathlib import Path
 
-from devsquad.errors import ProviderError, RetryableError
+from devsquad.errors import ProviderError, ProviderTimeout
 
 from .base import Request
 
@@ -51,7 +51,7 @@ def invoke(args: list[str], cwd: Path, timeout: int, prompt: str = "") -> str:
             proc.wait()
             if isinstance(exc, KeyboardInterrupt):
                 raise
-            raise RetryableError("Provider timed out") from None
+            raise ProviderTimeout("Provider timed out") from None
     except OSError:
         raise ProviderError("Could not launch provider") from None
     if proc.returncode:

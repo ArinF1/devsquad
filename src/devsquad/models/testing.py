@@ -23,3 +23,4 @@ class TestReport(Model):
     bugs: list[Text] = Field(default_factory=list)
     simulated: bool = False
     execution_error: Text | None = None
+    timed_out: bool = False

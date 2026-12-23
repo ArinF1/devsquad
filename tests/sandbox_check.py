@@ -68,3 +68,43 @@ def test_actual_failure_drives_a_fix(tmp_path):
     assert len(first.report.failures) == 2
     assert second.report.passed == 2 and first.revision != second.revision
     assert (tmp_path / SOURCE.path).read_text() == SOURCE.content
+
+
+def test_real_benchmarks_reject_bad_code_even_after_green_qa():
+    from devsquad.evaluation.benchmarks import BENCHMARKS
+    from devsquad.evaluation.runner import evaluate
+    from devsquad.evaluation.scoring import Outcome
+
+    tasks = list(BENCHMARKS.values())
+    good = evaluate(tasks)
+    bad = evaluate(tasks, scenario="incorrect")
+    assert good.summary.task_completion_rate == 1
+    assert good.summary.acceptance_criteria_coverage == 1
+    assert bad.summary.task_completion_rate == 0
+    for correct, broken in zip(good.results, bad.results, strict=True):
+        assert correct.outcome == Outcome.SUCCESS
+        assert broken.outcome == Outcome.INCORRECT
+        assert broken.metrics.status == "COMPLETED"
+        assert broken.metrics.inspections[0].passed == 1
+        assert any(c.outcome == "mismatch" for c in broken.checks)
+
+
+def test_guest_cannot_publish_its_own_verdict():
+    from devsquad.evaluation.benchmarks import BENCHMARKS
+    from devsquad.evaluation.verification import verify
+
+    source = """
+import os
+assert set(os.listdir('/project')) == {'calculator.py'}
+try:
+    open('/project/grade.py', 'w').close()
+except OSError:
+    pass
+else:
+    raise AssertionError('unexpected writable mount')
+print('{"passed": 100}')
+def calculate(a, op, b):
+    return 0
+"""
+    results = verify(BENCHMARKS["calculator"], {"calculator.py": source})
+    assert all(c.outcome == "invalid_output" for c in results)

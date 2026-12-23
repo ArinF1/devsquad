@@ -2,7 +2,7 @@
 
 DevSquad is a local, model-agnostic development team for small Python projects. Describe a feature and five agents turn it into ordered tickets, a design, source changes, automated tests and a review. You can inspect each decision in local files and resume interrupted work.
 
-The standalone CLI includes an offline demo, provider diagnostics, optional approval before file writes, and adapters for Codex CLI and Claude Code. Live providers can send the selected source snapshot to their services and may incur charges. DevSquad never pushes, merges or deploys.
+The standalone CLI includes an offline demo, independent benchmarks, workflow metrics, provider diagnostics, optional approval before file writes, and adapters for Codex CLI and Claude Code. Live providers can send the selected source snapshot to their services and may incur charges. DevSquad never pushes, merges or deploys.
 
 ## Quick start
 
@@ -19,7 +19,7 @@ uv run devsquad status -w $demo
 uv run devsquad history -w $demo
 ```
 
-Mock mode needs no AI tools, keys or paid services. It always implements the same doubling example, regardless of the request. It writes `squad_demo.py` and `tests/test_squad_demo.py` in the copy. QA checks their contents against the bundled demo and runs two real unit tests. Planning, implementation choices and review are simulated.
+Mock mode needs no AI tools, keys or paid services. The ordinary `run --mock` command always implements the same doubling example, regardless of the request. It writes `squad_demo.py` and `tests/test_squad_demo.py` in the copy. QA checks their contents against the bundled demo and runs two real unit tests. Planning, implementation choices and review are simulated.
 
 Example output, abbreviated
 
@@ -35,6 +35,20 @@ COMPLETED
 DEMO-1  DONE  Double an integer (simulation)
 DEMO-1 revision 0 | QA PASSED | 2 passed, 0 failed, 0 errors, 0 skipped | Code review APPROVED
 ```
+
+## Evaluate the team offline
+
+The five [benchmarks](docs/evaluation.md) exercise arithmetic, validation, task management, bug fixing and refactoring. Each runs the full graph in a fresh directory. An independent verifier checks the resulting module against hidden cases in WASI. The QA extra is required even for simulated benchmarks.
+
+```powershell
+uv sync --extra qa
+uv run --extra qa devsquad benchmark list
+uv run --extra qa devsquad benchmark run --mock
+uv run --extra qa devsquad benchmark run calculator --mock --scenario incorrect
+uv run --extra qa devsquad benchmark history
+```
+
+The deliberately incorrect calculator passes its own smoke test and fails independent verification. Expect exit code 1. Use `benchmark report <evaluation-id>` and `benchmark compare <first-id> <second-id>` to inspect saved results. For an ordinary workflow use `metrics <run-id> -w $demo`. All these commands support `--json`. Mock results measure the evaluation pipeline. Live provider performance remains unverified.
 
 ## How the team works
 
@@ -148,6 +162,7 @@ retries = 1
 uv run devsquad history -w $project
 $run = Read-Host "Run ID from history"
 uv run devsquad status --run-id $run -w $project
+uv run devsquad metrics $run -w $project --json
 uv run --extra qa devsquad resume $run -w $project
 ```
 
@@ -168,12 +183,12 @@ A successful `reject` command exits with 0 and marks the run `REJECTED`. Resumin
 - Providers receive filtered data over stdin. DevSquad requires restricted CLI modes and applies validated proposals itself. A current native executable is required on Windows. CLI flags vary by release. Live calls have not been verified against paid services.
 - Live QA uses the optional [WASI Python runtime](https://pypi.org/project/wasi-python/) with a read-only project copy. It discovers `tests/test_*.py` with unittest. Host dependencies, external services and custom shell commands are unavailable. Skips and empty suites cannot certify a feature. Generated tests can still be incomplete or misleading.
 - Use one writer per workspace. Checkpoints detect changes in visible files. Keep normal backups or source control. The local tool assumes a trusted installation, local user and saved state. It cannot protect against a hostile process racing filesystem operations.
-- DevSquad stores artifacts locally in `.devsquad/runs/<run-id>/`. They may contain proprietary source. Git ignores them. There is no remote integration or automatic merge.
+- DevSquad stores workflow artifacts in `.devsquad/runs/<run-id>/` and benchmark reports in `.devsquad/evaluations/<evaluation-id>.json`. Workflow artifacts may contain proprietary source. Git ignores both directories. There is no remote integration or automatic merge.
 
 ## Learn and contribute
 
 Read the [architecture walkthrough](docs/architecture.md) and [development guide](docs/development.md). For a contribution, reproduce the issue with a deterministic test, implement the smallest change that solves it, run pytest, Ruff and mypy, and include the results in your pull request.
 
-**Roadmap** includes reproducible offline agent benchmarks, opt-in live provider validation, stronger test evidence and larger repository context selection. MCP access, Jira and GitHub integrations are future work.
+**Roadmap** includes opt-in live provider validation, repeated benchmark trials, stronger test evidence and larger repository context selection. MCP access, Jira and GitHub integrations are future work.
 
 [MIT license](LICENSE)

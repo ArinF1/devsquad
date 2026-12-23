@@ -3,7 +3,7 @@
 from importlib.util import find_spec
 
 from devsquad.config.settings import ProviderName, Role
-from devsquad.errors import ProviderError
+from devsquad.errors import ProviderError, ProviderTimeout
 from devsquad.models.base import Model
 from devsquad.providers.base import Provider
 from devsquad.providers.claude_code import ClaudeCode
@@ -27,6 +27,7 @@ class Check(Model):
     available: bool
     detail: str
     version: str | None = None
+    timed_out: bool = False
 
 
 def check_providers(selection: dict[Role, ProviderName] | None = None) -> list[Check]:
@@ -55,7 +56,14 @@ def check_providers(selection: dict[Role, ProviderName] | None = None) -> list[C
         try:
             version = client.probe()
         except ProviderError as exc:
-            checks.append(Check(name=name, available=False, detail=str(exc)))
+            checks.append(
+                Check(
+                    name=name,
+                    available=False,
+                    detail=str(exc),
+                    timed_out=isinstance(exc, ProviderTimeout),
+                )
+            )
         else:
             checks.append(
                 Check(
