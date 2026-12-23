@@ -171,16 +171,14 @@ class Workspace:
                 raise WorkspaceError("Proposed file too large")
             seen.add(name.lower())
 
-    def apply(
+    def preflight(
         self,
         changes: list[FileChange],
         before: dict[str, str],
         owned: set[str],
         allow_edits: bool,
-        backup: Path,
         qa: bool,
     ) -> None:
-        """Preflight every change. Replaying a partially applied batch is idempotent."""
         self.validate(changes, qa)
         for edit in changes:
             target = safe_child(self.root, edit.path)
@@ -195,6 +193,18 @@ class Workspace:
                 raise WorkspaceError(
                     "Existing files protected. Use --allow-edits for source edits"
                 )
+
+    def apply(
+        self,
+        changes: list[FileChange],
+        before: dict[str, str],
+        owned: set[str],
+        allow_edits: bool,
+        backup: Path,
+        qa: bool,
+    ) -> None:
+        """Check the entire batch again immediately before writing."""
+        self.preflight(changes, before, owned, allow_edits, qa)
         for edit in changes:
             target = safe_child(self.root, edit.path)
             previous = before.get(edit.path)

@@ -42,6 +42,14 @@ Proposals are checkpointed before applying them. On recovery an already-written 
 
 Only resume checkpoints you created and trust. Local validation checks structure and paths but does not authenticate the author of a checkpoint. Treat the artifacts like source code, including the saved prompts, proposals and backups.
 
+## Human review of proposed files
+
+With `--review-changes`, the source and test writers check workspace permissions and pause on a nonempty change. The graph exits with `AWAITING_APPROVAL` and keeps its current write step. A separate CLI process can read that checkpoint and generate a unified diff without contacting any provider.
+
+The proposal ID depends on the run, ticket index, revision, step, expected workspace manifest and exact file proposals. The approval command checks the ID and workspace under the writer lock. It records the decision before continuing so interrupted writes can be replayed. A completed write clears that approval. A stale ID cannot approve a later batch. IDs detect accidental mismatches and provide no authentication against someone who controls local state.
+
+Rejection ends the run without rolling back earlier batches. The human decision concerns publishing files to the workspace. The independent reviewer still evaluates technical quality. Neither approval authorizes a Git merge or deployment.
+
 ## Providers and boundaries
 
 `Provider.generate(Request) -> str` is the integration point. The request contains a Markdown role prompt, typed input and a JSON Schema. Each response must pass strict Pydantic validation, including rejection of unknown fields. Only timeouts and invalid structured responses qualify for bounded retries. The CLI adapters start an ephemeral process in a temporary directory, pass input over stdin, and suppress raw provider diagnostics. Tool flags are checked before model calls.
@@ -54,4 +62,4 @@ Live QA mounts a temporary copy of visible Python sources read-only at `/project
 
 **Add a role** by defining its input and result models, adding a value to `Role`, writing its Markdown prompt and declaring an `Agent` in `agents/team.py`. Add a step and routing rule, decide which data goes into the checkpoint and implement only the necessary host operation. Update the mock, configuration example and integration tests. Consider compatibility with old run files when changing required fields.
 
-**Add a provider** by implementing `generate`, registering a `ProviderName` and extending the factory in `orchestration/graph.py`. For another CLI, subclass `CLIProvider`, implement capability checks and construct a fixed argument list. Verify its tool restrictions before exposing it. Test invalid JSON, unavailable credentials, timeouts, cancellation and prohibited flags. Agents and stored domain models stay independent of the vendor.
+**Add a provider** by implementing `generate`, registering a `ProviderName` and extending the factory in `providers/diagnostics.py`. For another CLI, subclass `CLIProvider`, implement capability checks and construct a fixed argument list. Verify its tool restrictions before exposing it. Test invalid JSON, unavailable credentials, timeouts, cancellation and prohibited flags. Agents and stored domain models stay independent of the vendor.

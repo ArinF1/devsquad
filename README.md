@@ -4,6 +4,8 @@ DevSquad is a local, model-agnostic development team for small Python projects. 
 
 **Phase 1** includes a standalone CLI, an offline demo and adapters for Codex CLI and Claude Code. Live providers can send the selected source snapshot to their services and may incur charges. DevSquad never pushes, merges or deploys.
 
+**Phase 2 is in progress.** You can check the selected providers offline and pause before applying proposed changes.
+
 ## Quick start
 
 Install Python 3.12+ and [uv](https://docs.astral.sh/uv/). In PowerShell, run the following from the repository root. The example creates a fresh disposable project.
@@ -33,7 +35,7 @@ qa_and_review | ticket 1 | revision 0
 evaluate | ticket 1 | revision 0
 COMPLETED
 DEMO-1  DONE  Double an integer (simulation)
-DEMO-1 revision 0 | QA PASSED | 2 passed, 0 failed, 0 errors, 0 skipped | APPROVED
+DEMO-1 revision 0 | QA PASSED | 2 passed, 0 failed, 0 errors, 0 skipped | Code review APPROVED
 ```
 
 ## How the team works
@@ -64,6 +66,34 @@ flowchart TD
 | Code Reviewer | Inspect the same revision independently and report actionable findings by severity and location. |
 
 LangGraph routes the workflow. Pydantic validates the data exchanged between agents. Inspect [.devsquad artifacts](docs/architecture.md#checkpoints-and-recovery) for ticket JSON, architecture Markdown, file proposals, reports, prior attempts and the execution log.
+
+## Check providers offline
+
+```powershell
+uv run devsquad doctor --json
+uv run --extra qa devsquad doctor --provider codex
+uv run --extra qa devsquad doctor --config examples/providers.toml --json
+```
+
+With no selection, `doctor` inventories optional tools. Supply a provider or TOML file to check the tools required by that selection and return exit code 1 if any are unavailable. A live QA role also requires the WASI runtime. The workflow performs these checks before calling agents. The checks inspect CLI versions, flags and features without sending prompts or checking authentication.
+
+## Review file changes before writing
+
+Use a **fresh** copy of the demo so there are changes to review.
+
+```powershell
+$review = Join-Path $env:TEMP ("devsquad-review-" + [guid]::NewGuid())
+Copy-Item -Recurse examples/demo $review
+uv run devsquad run "Double an integer" --mock --review-changes -w $review
+$run = Read-Host "Run ID from the summary"
+uv run devsquad diff $run -w $review
+$proposal = Read-Host "Proposal ID from the diff"
+uv run devsquad approve $run $proposal -w $review
+```
+
+Repeat the last three commands for each new proposal. To decline a batch, run `uv run devsquad reject $run $proposal -w $review` instead of approving. Rejection stops this run and keeps earlier approved files. A proposal covers one source or test batch. No files in the batch are written until approved. Tests can run in isolation before their files are published. Runtime artifacts are saved throughout.
+
+`AWAITING_APPROVAL` has exit code 3. `resume` cannot bypass a pending decision. Approval continues the workflow and may make paid calls if you selected live providers. Existing source still requires `--allow-edits`.
 
 ## Use live providers
 
@@ -129,6 +159,6 @@ Replace `<run-id>` with the ID from history. Only resume trusted local runs. The
 
 Read the [architecture walkthrough](docs/architecture.md) and [development guide](docs/development.md). For a contribution, reproduce the issue with a deterministic test, implement the smallest change that solves it, run pytest, Ruff and mypy, and include the results in your pull request.
 
-**Roadmap** for Phase 2 starts with opt-in live provider compatibility checks, human inspection of proposed changes, stronger test evidence and larger repository context selection. MCP access, Jira and GitHub integrations are future work.
+**Next in Phase 2** are opt-in live provider validation, reproducible agent benchmarks, stronger test evidence and larger repository context selection. MCP access, Jira and GitHub integrations are future work.
 
 [MIT license](LICENSE)

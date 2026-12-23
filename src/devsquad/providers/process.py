@@ -77,9 +77,16 @@ class CLIProvider(ABC):
     @abstractmethod
     def command(self, binary: str, cwd: Path) -> list[str]: ...
 
-    def probe(self) -> None:
+    def probe(self) -> str:
+        """Check the CLI without supplying a prompt or entering a model session."""
         with tempfile.TemporaryDirectory() as directory:
-            self.command(executable(self.name), Path(directory))
+            cwd = Path(directory)
+            binary = executable(self.name)
+            version = invoke([binary, "--version"], cwd, 10)
+            self.command(binary, cwd)
+            # Never include paths or arbitrary CLI diagnostics in a report.
+            match = re.search(r"\b\d+\.\d+\.\d+(?:-[\w.-]+)?\b", version)
+            return match.group() if match else "unknown"
 
     def generate(self, request: Request) -> str:
         with tempfile.TemporaryDirectory() as directory:

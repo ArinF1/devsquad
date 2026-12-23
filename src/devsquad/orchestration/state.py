@@ -15,6 +15,8 @@ from devsquad.models.testing import TestPlan, TestReport
 
 class Status(StrEnum):
     RUNNING = "RUNNING"
+    PENDING = "AWAITING_APPROVAL"
+    REJECTED = "REJECTED"
     INTERRUPTED = "INTERRUPTED"
     FAILED = "FAILED"
     HUMAN = "HUMAN_REVIEW_REQUIRED"
@@ -48,6 +50,8 @@ class Run(Model):
     workflow: Workflow
     providers: dict[Role, ProviderName]
     allow_edits: bool = False
+    review_changes: bool = False
+    approved_proposal: str | None = None
     status: Status = Status.RUNNING
     step: Step = Step.PRODUCT
     tickets: list[Ticket] = Field(default_factory=list)
