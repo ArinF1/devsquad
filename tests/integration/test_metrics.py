@@ -103,6 +103,8 @@ def test_failed_parallel_node_preserves_calls_and_resume_accumulates(tmp_path):
     assert resumed.status == Status.COMPLETED and resumed.failure is None
     assert data.duration_seconds > failed.duration_seconds
     assert data.provider_errors == 1 and len(data.agent_calls) == 7
+    assert data.context.total.measured == 7
+    assert data.context.total.prompt.utf8_bytes > failed.context.total.prompt.utf8_bytes
 
 
 def test_metrics_cli_decisions_and_old_checkpoint(tmp_path):
@@ -114,6 +116,9 @@ def test_metrics_cli_decisions_and_old_checkpoint(tmp_path):
     args = ["metrics", state.id, "-w", str(tmp_path)]
     rich = CliRunner().invoke(app, args)
     assert rich.exit_code == 0 and "Human decisions" in rich.output
+    assert "Application prompts" in rich.output
+    current = json.loads(CliRunner().invoke(app, [*args, "--json"]).output)
+    assert current["context"]["total"]["prompt"]["utf8_bytes"] > 0
     path = runner.store.directory(state.id) / "state.json"
     old = state.model_dump(mode="json", exclude={"telemetry", "failure"})
     path.write_text(json.dumps(old))
@@ -121,6 +126,7 @@ def test_metrics_cli_decisions_and_old_checkpoint(tmp_path):
     data = json.loads(result.output)
     assert data["human_decisions"] == 1 and data["status"] == "REJECTED"
     assert data["duration_seconds"] is data["agent_calls"] is data["retries"] is None
+    assert data["context"] is None
     assert data["ticket_completion_rate"] == 0
     assert data["first_attempt_success_rate"] is None
 
@@ -137,3 +143,25 @@ def test_pre_telemetry_checkpoint_can_still_finish(tmp_path):
     data = measure(WorkflowRunner(tmp_path).resume(run.id))
     assert data.status == Status.COMPLETED and data.ticket_completion_rate == 1
     assert data.agent_calls is data.duration_seconds is data.retries is None
+
+
+def test_v2_checkpoint_resume_preserves_partial_coverage(tmp_path):
+    class Broken:
+        def generate(self, request):
+            raise ProviderError("provider cancelled")
+
+    runner = WorkflowRunner(tmp_path, {Role.PRODUCT: Broken()})
+    run = runner.start("demo", Settings())
+    old = run.model_dump(mode="json", exclude={"codex"})
+    old["telemetry"]["schema_version"] = 2
+    for call in old["telemetry"]["calls"]:
+        del call["request"], call["traces"]
+    path = runner.store.directory(run.id) / "state.json"
+    path.write_text(json.dumps(old))
+    data = measure(WorkflowRunner(tmp_path).resume(run.id))
+    assert data.status == Status.COMPLETED
+    assert data.context.total.prompt is None
+    assert data.context.total.measured == 5 and data.context.total.attempts == 6
+    assert data.context.by_agent[Role.PRODUCT].prompt is None
+    assert data.context.by_agent[Role.ARCHITECT].prompt.utf8_bytes > 0
+    assert data.context.total.observed_bytes > 0

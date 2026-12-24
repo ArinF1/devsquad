@@ -68,9 +68,13 @@ Live and benchmark QA mount a temporary copy of visible Python sources read-only
 
 ## Measurement and independent verification
 
+The [renderer](../src/devsquad/prompts/render.py) builds one measured string per invocation. It compacts schema annotations and replaces exact copies of applied source in the serialized inspection proposal with repository paths. Scripted providers still receive the original typed objects. Nothing changes in the filtered snapshot, manifest, decisions or stored proposals. [Context efficiency](context-efficiency.md) traces this boundary and the attribution rules.
+
 `Agent.run` records elapsed time per invocation and outcomes and available usage per attempt. [Provider telemetry](provider-telemetry.md) explains the normalized fields and failure modes. A recorder shared by QA and review locks admission across workflow and evaluation limits. It checkpoints a reservation before dispatch, then saves the result against the previous valid domain state. The graph commits domain changes only after the step succeeds. Active time and consumption carry across resumes. A hard crash can leave an interrupted reservation and an unknown timing interval.
 
 Call-only budgets allow concurrent inference. Token or estimated-cost caps serialize attempts until counters arrive. A measurement gap blocks work that requires that measurement. The accounting functions supply both enforcement and reporting. `evaluation/metrics.py` groups observations by agent, provider, ticket and retry. Earlier checkpoints with outcome sequences or no telemetry remain readable.
+
+Version 3 saves the request profile with the first reservation. Each worker records timings locally until the recorder attaches the finished trace under its lock. This keeps another worker's checkpoint free of partially updated timings. [Context aggregation](../src/devsquad/evaluation/context.py) counts the same input again on retries and counts construction once. Provider counters continue to drive limits. The graph records test execution with each inspection and the evaluation runner separately times independent verification.
 
 `benchmark_cli.py` starts the [evaluation runner](evaluation.md), which supplies a disposable workspace and calls the same graph. The graph's `evaluate` node still decides whether a ticket moves forward. Only after the graph finishes does the independent verifier get the final target file. It starts a fresh WASI guest per case and checks the returned value on the host. Expected values, scoring code and reports stay outside the workspace. The evaluation store retains results separately from resumable workflow state.
 

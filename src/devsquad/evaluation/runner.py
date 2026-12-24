@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter
 from typing import Literal
 
 from devsquad.accounting import totals
@@ -67,7 +68,11 @@ def _run_task(
     result.source_digest = digest(
         {task.filename: files[task.filename]} if task.filename in files else {}
     )
-    result.checks = verify(task, files, meter.check_time)
+    started = perf_counter()
+    try:
+        result.checks = verify(task, files, meter.check_time)
+    finally:
+        result.verification_seconds = perf_counter() - started
     meter.check_time()
     result.outcome, result.criteria_met = score(result, task)
     if result.criteria_met is not None:
@@ -135,7 +140,7 @@ def evaluate(
 
     duration = meter.elapsed
     return Evaluation(
-        schema_version=2,
+        schema_version=3,
         budget=balance(meter.limits, totals(meter.calls), duration),
         duration_seconds=duration,
         provider=provider,
@@ -145,5 +150,5 @@ def evaluate(
         finished_at=datetime.now(UTC),
         source_revision=revision,
         results=results,
-        summary=summarize(results),
+        summary=summarize(results, duration_seconds=duration),
     )

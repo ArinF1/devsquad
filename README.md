@@ -48,7 +48,18 @@ uv run --extra qa devsquad benchmark run calculator --mock --scenario incorrect
 uv run --extra qa devsquad benchmark history
 ```
 
-The deliberately incorrect calculator passes its own smoke test and fails independent verification. Expect exit code 1. Use `benchmark report <evaluation-id>` and `benchmark compare <first-id> <second-id>` to inspect saved results. For an ordinary workflow use `metrics <run-id> -w $demo`. All these commands support `--json`. Mock results measure the evaluation pipeline. Live provider performance remains unverified.
+The deliberately incorrect calculator passes its own smoke test and fails independent verification. Expect exit code 1. Use `benchmark report <evaluation-id>` and `benchmark compare <first-id> <second-id>` to inspect saved results. For an ordinary workflow use `metrics <run-id> -w $demo`. All these commands support `--json`. One live Codex calculator experiment passed six independent cases. Broader reliability and Claude Code inference remain unverified.
+
+## Inspect request sizes
+
+[Context efficiency](docs/context-efficiency.md) explains how to distinguish application prompt bytes from provider token usage. Compact schemas and references to already-applied files reduced the five standard mock tasks from 75,022 to 66,886 bytes (10.84%). No live savings were measured.
+
+```powershell
+$e = uv run --extra qa devsquad benchmark run --mock --json | ConvertFrom-Json
+uv run --extra qa devsquad benchmark report $e.id
+$e.summary.efficiency.context.by_agent.qa_engineer.prompt
+$e.results[0].metrics.agent_calls[0].traces
+```
 
 ## Limit and measure a run
 
@@ -195,7 +206,7 @@ A successful `reject` command exits with 0 and marks the run `REJECTED`. Resumin
 ## Scope and limitations
 
 - The snapshot includes eligible UTF-8 Python files, README.md and pyproject.toml. It omits hidden folders, common dependency directories, linked files, nested repositories, sensitive names and apparent secrets. Limits are 300 files, 200,000 total characters and 60,000 bytes per file. Secret detection is heuristic. Keep credentials and confidential data outside the workspace and request.
-- Providers receive filtered data over stdin. DevSquad requires restricted CLI modes and applies validated proposals itself. A current native executable is required on Windows. CLI flags vary by release. Live calls have not been verified against paid services.
+- Providers receive filtered data over stdin. DevSquad requires restricted CLI modes and applies validated proposals itself. A current native executable is required on Windows. CLI flags vary by release. Optional [Codex model and reasoning settings](docs/context-efficiency.md#optional-model-settings) express requests. Pricing still requires reported model evidence.
 - Live QA uses the optional [WASI Python runtime](https://pypi.org/project/wasi-python/) with a read-only project copy. It discovers `tests/test_*.py` with unittest. Host dependencies, external services and custom shell commands are unavailable. Skips and empty suites cannot certify a feature. Generated tests can still be incomplete or misleading.
 - Use one writer per workspace. Checkpoints detect changes in visible files. Keep normal backups or source control. The local tool assumes a trusted installation, local user and saved state. It cannot protect against a hostile process racing filesystem operations.
 - DevSquad stores workflow artifacts in `.devsquad/runs/<run-id>/` and benchmark reports in `.devsquad/evaluations/<evaluation-id>.json`. Workflow artifacts may contain proprietary source. Git ignores both directories. There is no remote integration or automatic merge.
@@ -204,6 +215,6 @@ A successful `reject` command exits with 0 and marks the run `REJECTED`. Resumin
 
 Read the [architecture walkthrough](docs/architecture.md) and [development guide](docs/development.md). For a contribution, reproduce the issue with a deterministic test, implement the smallest change that solves it, run pytest, Ruff and mypy, and include the results in your pull request.
 
-**Roadmap** includes opt-in live provider validation, repeated benchmark trials, stronger test evidence and larger repository context selection. MCP access, Jira and GitHub integrations are future work.
+**Roadmap** includes broader opt-in provider validation, repeated benchmark trials, stronger test evidence and larger repository context selection. MCP access, Jira and GitHub integrations are future work.
 
 [MIT license](LICENSE)

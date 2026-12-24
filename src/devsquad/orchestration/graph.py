@@ -3,6 +3,7 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
+from time import perf_counter
 
 from langgraph.graph import START, StateGraph
 from langsmith import tracing_context
@@ -59,7 +60,8 @@ class WorkflowRunner:
         check_text(request)
         with self.store.lock():
             state = Run(
-                telemetry=Telemetry(schema_version=2),
+                telemetry=Telemetry(schema_version=3),
+                codex=settings.codex,
                 budget=settings.budget,
                 pricing=settings.pricing,
                 request=request,
@@ -135,7 +137,7 @@ class WorkflowRunner:
 
         clients = {
             r: self.overrides.get(r)
-            or provider(state.providers[r], state.workflow.timeout_seconds)
+            or provider(state.providers[r], state.workflow.timeout_seconds, state.codex)
             for r in Role
         }
         graph = StateGraph(Run)
@@ -151,7 +153,7 @@ class WorkflowRunner:
             # Commit a complete node or keep the last valid checkpoint.
             updated = state.model_copy(deep=True)
             if updated.telemetry:
-                updated.telemetry.schema_version = 2
+                updated.telemetry.schema_version = 3
                 meter.calls = updated.telemetry.calls
 
             def persist() -> None:
@@ -214,7 +216,8 @@ class WorkflowRunner:
                     role: name
                     for role, name in state.providers.items()
                     if role not in self.overrides
-                }
+                },
+                state.codex,
             )
             errors = [f"{c.name} {c.detail}" for c in checks if not c.available]
             if errors:
@@ -422,6 +425,7 @@ class WorkflowRunner:
         team.qa.require("unittest")
         self.workspace.preflight(plan.files, repo, set(s.owned), s.allow_edits, qa=True)
         tests = {edit.path: edit.content for edit in plan.files}
+        started = perf_counter()
         report = execute(
             repo | tests,
             plan,
@@ -431,6 +435,7 @@ class WorkflowRunner:
         )
         s.attempts.append(
             Attempt(
+                qa_seconds=perf_counter() - started,
                 ticket=s.current.id,
                 cycle=s.cycle,
                 implementation=s.implementation,

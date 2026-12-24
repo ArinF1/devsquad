@@ -3,10 +3,11 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from devsquad.models.base import Model
+from devsquad.tools.workspace import check_text
 
 
 class Role(StrEnum):
@@ -65,6 +66,22 @@ class AgentConfig(Model):
     provider: ProviderName
 
 
+class CodexOptions(Model):
+    """Optional requests, never evidence of provider usage or pricing."""
+
+    model: str | None = Field(
+        default=None, pattern=r"^((gpt-|codex-)[a-zA-Z0-9]|o[1-9])[a-zA-Z0-9._-]{0,79}$"
+    )
+    reasoning_effort: Literal["low", "medium", "high", "xhigh"] | None = None
+
+    @field_validator("model")
+    @classmethod
+    def safe_identifier(cls, value: str | None) -> str | None:
+        if value is not None:
+            check_text(value)
+        return value
+
+
 class Workflow(Model):
     max_revision_cycles: int = Field(default=3, ge=0, le=10)
     parallel_reviews: bool = True
@@ -81,6 +98,7 @@ class Settings(BaseSettings):
         hide_input_in_errors=True,
     )
     agents: dict[Role, AgentConfig] = Field(default_factory=dict)
+    codex: CodexOptions = Field(default_factory=CodexOptions)
     workflow: Workflow = Field(default_factory=Workflow)
     budget: Budget = Field(default_factory=Budget)
     evaluation_budget: Budget = Field(default_factory=Budget)

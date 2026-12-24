@@ -11,11 +11,12 @@ from devsquad.orchestration.storage import Store
 from devsquad.providers.process import executable
 from devsquad.tools.workspace import Workspace, atomic_write, check_data, safe_child
 
+from .context import context_report
 from .metrics import Metrics, breakdown
 from .scoring import Evaluation, Outcome, score, summarize
 
 
-def _check_usage(metrics: Metrics) -> None:
+def _check_usage(metrics: Metrics, version: int) -> None:
     if (
         metrics.agent_calls is None
         or metrics.budget is None
@@ -25,6 +26,7 @@ def _check_usage(metrics: Metrics) -> None:
     usage = breakdown(metrics.agent_calls, metrics.providers)
     if (
         metrics.usage != usage
+        or (version >= 3 and metrics.context != context_report(metrics.agent_calls))
         or metrics.tokens != usage.total.tokens
         or metrics.estimated_cost_usd != usage.total.estimated_cost_usd
         or metrics.budget
@@ -88,7 +90,11 @@ class EvaluationStore:
         if (
             report.id != evaluation_id
             or report.summary
-            != summarize(report.results, legacy=report.schema_version == 1)
+            != summarize(
+                report.results,
+                version=report.schema_version,
+                duration_seconds=report.duration_seconds,
+            )
             or report.simulated != (report.provider == "mock")
             or len({r.benchmark for r in report.results}) != len(report.results)
         ):
@@ -101,8 +107,8 @@ class EvaluationStore:
         ):
             raise WorkspaceError("Inconsistent evaluation budget")
         for result in report.results:
-            if report.schema_version == 2 and result.metrics:
-                _check_usage(result.metrics)
+            if report.schema_version >= 2 and result.metrics:
+                _check_usage(result.metrics, report.schema_version)
             if result.outcome not in (Outcome.SUCCESS, Outcome.INCORRECT):
                 continue
             if score(result) != (result.outcome, result.criteria_met):

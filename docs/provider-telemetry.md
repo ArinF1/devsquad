@@ -64,7 +64,13 @@ Codex input includes cached input. The [protocol implementation](https://github.
 
 **Claude Code** uses a fresh [print-mode JSON result](https://code.claude.com/docs/en/headless) with session persistence and tools disabled. The result requires a success subtype, an explicit false error flag and text. [Cost tracking](https://code.claude.com/docs/en/agent-sdk/cost-tracking) describes cumulative `modelUsage` and `total_cost_usd`. Read each once. Prefer the per-model rows, summing across models. A single-turn success envelope can supply `usage` when the model breakdown is missing. Claude's [cache accounting](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) separates ordinary input, cache reads and cache creation. Add these three to obtain normalized input. Missing cache counts prevent a complete fallback total. A failed result can still supply cost and model counters. A process crash can leave spurious zeroes, so the execution-error envelope is discarded.
 
-Both adapters use `tokens = input_tokens + output_tokens`. The counters describe a CLI invocation that can itself make multiple upstream requests. Local call limits count invocations. CLI counters, model IDs and field availability can vary by version. Live inference remains unverified.
+Both adapters use `tokens = input_tokens + output_tokens`. The counters describe a CLI invocation that can itself make multiple upstream requests. Local call limits count invocations. CLI counters, model IDs and field availability can vary by version. One Codex calculator experiment passed all six cases with complete input and output counters and no reported model or monetary cost. Broader performance and Claude Code inference remain unverified.
+
+## Relate prepared requests to attempts
+
+See [context efficiency](context-efficiency.md) for the exact rendering, model options and stage boundaries. A version 3 `agent_calls` record stores one `request.prompt` size breakdown and per-attempt `traces[i]` aligned with `usage[i]` and `attempts[i]`. The reservation is durable before dispatch. A crash may leave a null trace even though the input was prepared. Only the CLI subprocess stage includes the full provider wait. Preparation includes local capability checks.
+
+An optional `[codex]` configuration selects a requested model or reasoning effort for Codex roles. The installed CLI must advertise the corresponding options. Check `traces[i].requested` separately from `usage[i].models`. No pricing lookup uses a requested name. The program has no independent confirmation of the model or effective reasoning effort.
 
 ## Costs and completeness
 
@@ -124,8 +130,8 @@ max_seconds = 600
 
 ## Recovery and extension
 
-Version 2 telemetry lives inside `.devsquad/runs/<id>/state.json`. The workspace writer lock excludes another process. Atomic replacement saves the previous domain state with the latest reservations. A hard crash can consume a slot even if the provider never received the prompt. Recovery treats an outstanding reservation as interrupted. If elapsed time was lost, a configured duration limit fails closed. Resume and approval reuse the saved limits, prices and consumption. A new run ID starts a new budget. There is no cross-run account limit.
+Version 3 telemetry lives inside `.devsquad/runs/<id>/state.json`. The workspace writer lock excludes another process. Atomic replacement saves the previous domain state with the latest reservations. A hard crash can consume a slot even if the provider never received the prompt. Recovery treats an outstanding reservation as interrupted. If elapsed time was lost, a configured duration limit fails closed. Resume and approval reuse the saved limits, prices, Codex options and consumption. A new run ID starts a new budget. There is no cross-run account limit.
 
-Old checkpoints without telemetry remain unmeasured. Old outcome sequences still count attempts without backfilling tokens or costs. Version 1 evaluation reports retain their original summary and have no efficiency measurements. Each evaluation creates a new report under `.devsquad/evaluations/`. Evaluations support interruption reporting, without an evaluation resume command.
+Old checkpoints without telemetry remain unmeasured. Old outcome sequences still count attempts without backfilling tokens or costs. Version 1 evaluation reports retain their original summary and have no efficiency measurements. Version 2 keeps its original usage counters without inventing prompt sizes. Each evaluation creates a new report under `.devsquad/evaluations/`. Evaluations support interruption reporting, without an evaluation resume command.
 
 To integrate another CLI, register its provider, check restrictive flags in `command`, implement `parse` with allowlisted fields and document the scope of every counter. Normalize inclusive input and output exactly once. Add synthetic success, malformed, missing-data and failed-result tests, including nonzero exits. Test that private text never reaches a report. Retain the graph's admission path and the role validator.

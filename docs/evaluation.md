@@ -117,6 +117,10 @@ The per-success numerator includes work on failed and incorrect tasks. Divide ea
 
 ## Reproduce and compare
 
+Version 3 adds [context measurements](context-efficiency.md) to each workflow's `metrics.context` and the suite's `summary.efficiency.context`. Inspect the requested options in `agent_calls[].traces` separately from provider-reported models in `usage`. Read `qa_seconds` on each inspection and `verification_seconds` on each benchmark. Timing subtotals can overlap. Use `bytes_per_task`, `bytes_per_success` and `seconds_per_success` alongside independent outcomes.
+
+`benchmark compare` includes each task's complete prompt bytes and B minus A. The JSON fraction `relative_byte_change` divides by A. Changes are unavailable with missing sizes, different definitions or mixed live and simulation modes. A zero baseline has no relative change. Check scenario, failures and retries before attributing a difference to serialization. Version 1 and 2 reports retain their original evidence without reconstructed prompts or stage timings.
+
 Each evaluation writes `.devsquad/evaluations/<evaluation-id>.json` atomically. This Git-ignored report contains UTC timestamps, provider, simulation flag, scenario, task versions and definition digests, workflow and case limits, target source digests when verified, raw measurements, case outcomes and summary. The source revision identifies the DevSquad checkout when available. A `-dirty` suffix flags uncommitted changes to the package or dependency files. Disposable workflow directories are removed. Their run IDs are for correlation within the report. Use `benchmark report` to inspect them.
 
 Compare matching task IDs with the same definition digest, source revision, runtime and settings. The comparison shows missing tasks and changed definitions. Read both success rates and durations. A fast provider failure is still a failure. Compare repeated trials before drawing conclusions about reliability. Treat simulation and live runs as separate populations.
@@ -140,4 +144,4 @@ uv run --extra qa devsquad benchmark compare $a.id $b.id
 
 ## Current limits
 
-The suite samples small Python functions with JSON-compatible inputs and outputs. Passing examples cannot establish correctness for all inputs, internal helper reuse, maintainability or security. Definitions are public in this repository. Hiding them from workflow inputs prevents direct grading feedback but cannot rule out memorization. A local installation and its saved reports must be trusted. The framework cannot reproduce the exact model behind a changing CLI default. Cold WASI startup and machine load affect timings. Live provider inference remains unverified.
+The suite samples small Python functions with JSON-compatible inputs and outputs. Passing examples cannot establish correctness for all inputs, internal helper reuse, maintainability or security. Definitions are public in this repository. Hiding them from workflow inputs prevents direct grading feedback but cannot rule out memorization. A local installation and its saved reports must be trusted. The framework cannot reproduce the exact model behind a changing CLI default. Cold WASI startup and machine load affect timings. One live Codex calculator evaluation passed all six cases. That experiment cannot establish reliability across tasks, models or providers.

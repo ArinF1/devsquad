@@ -24,10 +24,12 @@ from devsquad.cli_common import (
 from devsquad.config.settings import ProviderName
 from devsquad.errors import SquadError
 from devsquad.evaluation.benchmarks import BENCHMARKS
+from devsquad.evaluation.context import ContextReport, Timing, context_report
 from devsquad.evaluation.metrics import measure
 from devsquad.evaluation.runner import evaluate
 from devsquad.evaluation.scoring import Evaluation, Outcome, compare
 from devsquad.evaluation.storage import EvaluationStore
+from devsquad.models.telemetry import AgentCall
 from devsquad.orchestration.storage import Store
 from devsquad.tools.workspace import Workspace
 
@@ -73,6 +75,103 @@ def show_usage(rows: dict[str, Totals], budget: Balance | None) -> None:
                 console.print(f"{resource} remaining {available(left)} of {maximum}")
 
 
+def show_context(context: ContextReport, calls: list[AgentCall]) -> None:
+    sizes = Table(
+        "Agent", "Chars", "Bytes", "Role", "Shared", "Schema", "Context", "Repo"
+    )
+    tokens = Table("Agent", "Input", "Output", "Cached", "Hit %", "In/out")
+    times = Table("Agent", "Build", "JSON", "Admit", "Prep", "CLI", "Parse", "Check")
+    rows = {
+        role.name.title() if role.name != "QA" else "QA": group
+        for role, group in context.by_agent.items()
+    }
+    rows["All"] = context.total
+    if context.retries.attempts:
+        rows["Retries"] = context.retries
+    for label, row in rows.items():
+        p = row.prompt
+        sizes.add_row(
+            label,
+            *(
+                [
+                    str(p.characters),
+                    str(p.utf8_bytes),
+                    str(p.role_bytes),
+                    str(p.shared_bytes),
+                    str(p.schema_bytes),
+                    str(p.context_bytes),
+                    available(p.field_bytes.get("repository")),
+                ]
+                if p
+                else ["n/a"] * 7
+            ),
+        )
+        tokens.add_row(
+            label,
+            available(row.input_tokens),
+            available(row.output_tokens),
+            available(row.cached_input_tokens),
+            percent(row.cached_fraction),
+            f"{row.input_output_ratio:.2f}"
+            if row.input_output_ratio is not None
+            else "n/a",
+        )
+        times.add_row(
+            label,
+            _milliseconds(row.construction, row.invocations),
+            _milliseconds(row.serialization, row.invocations),
+            *[
+                _milliseconds(t, row.attempts)
+                for t in (
+                    row.admission,
+                    row.preparation,
+                    row.subprocess,
+                    row.parsing,
+                    row.validation,
+                )
+            ],
+        )
+    total = context.total
+    console.print(
+        f"Application prompts | measured {total.measured}/{total.attempts} attempts"
+    )
+    console.print(sizes)
+    if p := total.prompt:
+        console.print(
+            "Context bytes | "
+            + " | ".join(f"{k} {v}" for k, v in sorted(p.field_bytes.items())),
+            f"| framing {p.framing_bytes}\nFile appearances {p.repository_files} | "
+            f"Source references {p.source_references} | Repeated value bytes {p.repeated_value_bytes}",
+        )
+    console.print("Provider tokens | Local token estimates unavailable")
+    console.print(tokens)
+    requested = sorted(
+        {
+            f"{t.requested.model or 'default'} (effort {t.requested.reasoning_effort or 'default'})"
+            for c in calls
+            for t in c.traces
+            if t and t.requested
+        }
+    )
+    reported = sorted({m for c in calls for u in c.usage if u for m in u.models})
+    console.print(
+        "Requested",
+        ", ".join(requested) or "n/a",
+        "| Reported models",
+        ", ".join(reported) or "n/a",
+        "| Reported effort n/a",
+    )
+    console.print("Observed milliseconds | * partial | Concurrent times overlap")
+    console.print(times)
+
+
+def _milliseconds(timing: Timing, expected: int) -> str:
+    if timing.observed_seconds is None:
+        return "n/a"
+    suffix = "*" if timing.measured < expected else ""
+    return f"{timing.observed_seconds * 1000:.2f}{suffix}"
+
+
 def show_efficiency(report: Evaluation) -> None:
     data = report.summary.efficiency
     if not data:
@@ -93,6 +192,10 @@ def show_efficiency(report: Evaluation) -> None:
         if result.metrics and result.metrics.usage:
             rows[result.benchmark] = result.metrics.usage.total
     show_usage(rows, report.budget)
+    console.print(
+        f"Bytes/task {available(data.bytes_per_task)} | Bytes/success {available(data.bytes_per_success)} | "
+        f"Time/success {seconds(data.seconds_per_success)}"
+    )
 
 
 def label(report: Evaluation) -> str:
@@ -128,10 +231,22 @@ def display(report: Evaluation, json_output: bool) -> None:
         typer.echo(report.model_dump_json())
         return
     console.print(report.id, label(report), style="bold")
-    table = Table("Task", "Outcome", "Checks passed", "Criteria", "Workflow")
+    table = Table(
+        "Task",
+        "Outcome",
+        "Checks",
+        "Criteria",
+        "Workflow",
+        "QA",
+        "Verify",
+        padding=(0, 0),
+    )
     notes = []
     for result in report.results:
         passed = sum(c.outcome == "passed" for c in result.checks)
+        qa = (
+            [i.qa_seconds for i in result.metrics.inspections] if result.metrics else []
+        )
         table.add_row(
             f"{result.benchmark} v{result.version}",
             result.outcome,
@@ -142,6 +257,10 @@ def display(report: Evaluation, json_output: bool) -> None:
             if result.criteria_met is not None
             else "n/a",
             seconds(result.metrics.duration_seconds if result.metrics else None),
+            seconds(
+                sum(t for t in qa if t is not None) if qa and None not in qa else None
+            ),
+            seconds(result.verification_seconds),
         )
         if result.reason:
             notes.append(f"{result.benchmark} | {result.reason}")
@@ -182,6 +301,13 @@ def display(report: Evaluation, json_output: bool) -> None:
         f"Human intervention {percent(summary.human_intervention_rate)}"
     )
     show_efficiency(report)
+    if summary.efficiency:
+        calls = [
+            c for r in report.results if r.metrics for c in r.metrics.agent_calls or []
+        ]
+        show_context(
+            summary.efficiency.context or context_report(calls, suite=True), calls
+        )
 
 
 @benchmark.command("run")
@@ -300,8 +426,16 @@ def comparison(
             console.print(
                 "Simulation and live results are not comparable.", style="yellow"
             )
+        sizes = Table("Benchmark", "Bytes A", "Bytes B", "B minus A", "Change")
         table = Table("Benchmark", "Same definition", "A", "Time A", "B", "Time B")
         for row in rows:
+            sizes.add_row(
+                row.benchmark,
+                available(row.first_bytes),
+                available(row.second_bytes),
+                available(row.byte_change),
+                percent(row.relative_byte_change),
+            )
             table.add_row(
                 row.benchmark,
                 "yes" if row.same_definition else "no",
@@ -311,6 +445,7 @@ def comparison(
                 seconds(row.second_seconds),
             )
         console.print(table)
+        console.print(sizes)
 
 
 def metrics(
@@ -369,6 +504,8 @@ def metrics(
             )
             show_usage(groups, data.budget)
         if data.agent_calls:
+            if data.context:
+                show_context(data.context, data.agent_calls)
             calls = Table("Agent", "Duration", "Attempts")
             for call in data.agent_calls:
                 calls.add_row(
@@ -376,7 +513,14 @@ def metrics(
                 )
             console.print(calls)
         for i in data.inspections:
-            console.print(i.ticket, f"revision {i.cycle}", i.qa, i.review)
+            console.print(
+                i.ticket,
+                f"revision {i.cycle}",
+                i.qa,
+                i.review,
+                "QA execution",
+                seconds(i.qa_seconds),
+            )
             if i.passed is not None:
                 console.print(
                     f"{i.passed} passed, {i.failed} failed, {i.errors} errors, {i.skipped} skipped"

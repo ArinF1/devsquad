@@ -6,8 +6,10 @@ from devsquad.accounting import Totals, totals
 from devsquad.budgets import Balance, balance
 from devsquad.config.settings import ProviderName, Role
 from devsquad.models.base import Model
-from devsquad.models.telemetry import AgentCall, CallResult
+from devsquad.models.telemetry import AgentCall, CallResult, Seconds
 from devsquad.orchestration.state import Run, Status
+
+from .context import ContextReport, context_report
 
 
 def rate(count: int, total: int) -> float | None:
@@ -15,6 +17,7 @@ def rate(count: int, total: int) -> float | None:
 
 
 class Inspection(Model):
+    qa_seconds: Seconds | None = None
     ticket: str
     cycle: int
     qa: str
@@ -86,6 +89,7 @@ class Metrics(Model):
     invalid_responses: int | None = None
     retries: int | None = None
     usage: Breakdown | None = None
+    context: ContextReport | None = None
     budget: Balance | None = None
     failure: str | None = None
     tokens: int | None = None
@@ -101,6 +105,7 @@ def measure(run: Run) -> Metrics:
         available = report.execution_error is None
         inspections.append(
             Inspection(
+                qa_seconds=attempt.qa_seconds,
                 ticket=attempt.ticket,
                 cycle=attempt.cycle,
                 qa=report.outcome if available else "UNAVAILABLE",
@@ -148,6 +153,7 @@ def measure(run: Run) -> Metrics:
         calls = run.telemetry.calls
         outcomes = [result for call in calls for result in call.attempts]
         metrics.agent_calls = calls
+        metrics.context = context_report(calls)
         if run.telemetry.duration_complete and CallResult.PENDING not in outcomes:
             metrics.duration_seconds = run.telemetry.duration_seconds
         usage = breakdown(calls, run.providers)

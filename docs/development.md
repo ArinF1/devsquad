@@ -48,6 +48,19 @@ Follow the [offline telemetry walkthrough](provider-telemetry.md#try-it-without-
 
 When adding counters, use explicit missing values and test partially measured attempts. Keep real CLI streams, credentials and provider diagnostics out of fixtures. Confirm the adapter's numeric semantics with official documentation before changing any totals.
 
+## Check a prompt change
+
+Start with [the offline baseline](context-efficiency.md#offline-baseline). Inspect `prompts/render.py`, `providers/base.py` and `agents/base.py`, then follow the numeric observations through `models/telemetry.py`, `budgets.py` and `evaluation/context.py`.
+
+```powershell
+uv run --extra qa pytest -v tests/unit/test_context.py tests/integration/test_benchmark.py
+$e = uv run --extra qa devsquad benchmark run --mock --json | ConvertFrom-Json
+$e.summary.efficiency.context.total.prompt
+$e.results | ForEach-Object { "$($_.benchmark) $($_.metrics.context.total.prompt.utf8_bytes)" }
+```
+
+For intentional growth, document the required behavior, inspect the affected fields, rerun both real WASI scenarios and update only the affected bounds in `test_standard_request_bounds` and the baseline tables. Pydantic schema generation and prompt text can change the measurements. Use the same lockfile and task versions for comparisons.
+
 ## Check provider selection and approvals
 
 Run `uv run devsquad doctor --provider mock --json` for a deterministic check that needs no external provider. To check a live configuration without sending prompts, use `uv run --extra qa devsquad doctor --config examples/providers.toml --json`. The latter requires both provider CLIs and WASI to exit successfully. In PowerShell, check `$LASTEXITCODE` immediately after either command.

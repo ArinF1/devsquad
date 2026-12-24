@@ -5,6 +5,7 @@ import pytest
 
 from devsquad.config.settings import Role, Settings, Workflow
 from devsquad.errors import ProviderError
+from devsquad.evaluation.metrics import measure
 from devsquad.orchestration.graph import WorkflowRunner
 from devsquad.orchestration.state import Status, Step
 from devsquad.providers.mock import SOURCE, Mock
@@ -79,6 +80,18 @@ def test_feedback_loop(tmp_path, role):
     builds = [r.context for r in client.requests if r.role == Role.DEVELOPER]
     assert not builds[0].feedback
     feedback = builds[1].feedback[0]
+    requests = [r for r in client.requests if r.role == Role.DEVELOPER]
+    assert all(r.render().endswith(r.context.model_dump_json()) for r in requests)
+    assert (
+        requests[1].rendered.size.field_bytes["feedback"]
+        > requests[0].rendered.size.field_bytes["feedback"]
+    )
+    stats = measure(state).context
+    assert stats.retries.attempts == 0
+    assert stats.by_ticket["DEMO-1"].attempts == 6
+    assert stats.by_agent[Role.DEVELOPER].prompt.utf8_bytes == sum(
+        len(r.render().encode()) for r in requests
+    )
     assert feedback.report == state.attempts[0].report
     assert feedback.review == state.attempts[0].review
     if role == Role.QA:
@@ -108,6 +121,16 @@ def test_dependency_order(tmp_path):
 
     state = execute(tmp_path, Dependent())
     assert [a.ticket for a in state.attempts] == ["DEMO-1", "followup"]
+    metrics = measure(state)
+    assert {k: v.attempts for k, v in metrics.context.by_ticket.items()} == {
+        "DEMO-1": 3,
+        "followup": 3,
+    }
+    assert all(
+        "tickets" not in c.request.prompt.field_bytes
+        for c in metrics.agent_calls
+        if c.ticket
+    )
     assert state.status == Status.COMPLETED
 
 
@@ -128,6 +151,10 @@ def test_same_revision_parallel_independent_inputs(tmp_path):
 
     state = execute(tmp_path, Check())
     assert revisions == [state.attempts[0].report.revision] * 2
+    qa, review = [measure(state).context.by_agent[r] for r in (Role.QA, Role.REVIEW)]
+    assert qa.prompt.field_bytes == review.prompt.field_bytes
+    assert qa.prompt.source_references == review.prompt.source_references == 1
+    assert qa.validation.measured == review.validation.measured == 1
 
 
 @pytest.mark.parametrize(

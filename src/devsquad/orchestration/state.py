@@ -4,13 +4,20 @@ from uuid import uuid4
 
 from pydantic import Field
 
-from devsquad.config.settings import Budget, Price, ProviderName, Role, Workflow
+from devsquad.config.settings import (
+    Budget,
+    CodexOptions,
+    Price,
+    ProviderName,
+    Role,
+    Workflow,
+)
 from devsquad.models.architecture import Architecture
 from devsquad.models.base import Model, Text
 from devsquad.models.implementation import Implementation
 from devsquad.models.review import Review
 from devsquad.models.task import Ticket
-from devsquad.models.telemetry import Telemetry
+from devsquad.models.telemetry import Seconds, Telemetry
 from devsquad.models.testing import TestPlan, TestReport
 
 
@@ -34,6 +41,7 @@ class Step(StrEnum):
 
 
 class Attempt(Model):
+    qa_seconds: Seconds | None = None
     ticket: str
     cycle: int
     implementation: Implementation
@@ -49,6 +57,7 @@ class Run(Model):
     )
     request: Text
     workflow: Workflow
+    codex: CodexOptions = Field(default_factory=CodexOptions)
     budget: Budget = Field(default_factory=Budget)
     pricing: list[Price] = Field(default_factory=list)
     providers: dict[Role, ProviderName]

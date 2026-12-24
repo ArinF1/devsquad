@@ -10,7 +10,12 @@ from devsquad.accounting import Totals, estimate, totals
 from devsquad.config.settings import Budget, Price, ProviderName, Role
 from devsquad.errors import SquadError
 from devsquad.models.base import Model
-from devsquad.models.telemetry import AgentCall, CallResult
+from devsquad.models.telemetry import (
+    AgentCall,
+    AttemptTrace,
+    CallResult,
+    RequestProfile,
+)
 from devsquad.models.usage import Usage
 
 
@@ -118,7 +123,9 @@ class Recorder:
         # With post-call limits another worker must wait for the missing counters.
         self.serial = Lock() if any(m.needs_usage for m in meters) else None
 
-    def reserve(self, role: Role, call: AgentCall | None) -> AgentCall:
+    def reserve(
+        self, role: Role, call: AgentCall | None, request: RequestProfile
+    ) -> AgentCall:
         with self.lock:
             for meter in self.meters:
                 meter.check(before=True)
@@ -130,12 +137,15 @@ class Recorder:
                     duration_seconds=None,
                     attempts=[CallResult.PENDING],
                     usage=[None],
+                    request=request,
+                    traces=[None],
                 )
                 for meter in self.meters:
                     meter.calls.append(call)
             else:
                 call.attempts.append(CallResult.PENDING)
                 call.usage.append(None)
+                call.traces.append(None)
             self.persist()
             return call
 
@@ -144,9 +154,11 @@ class Recorder:
         call: AgentCall,
         result: CallResult,
         usage: Usage | None,
+        trace: AttemptTrace,
     ) -> None:
         with self.lock:
             call.attempts[-1] = result
+            call.traces[-1] = trace
             if usage is None and call.role in self.providers:
                 usage = Usage(provider=self.providers[call.role], source="unavailable")
             if usage is not None:

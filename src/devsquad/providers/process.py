@@ -8,8 +8,10 @@ import tempfile
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from pathlib import Path
+from time import perf_counter
 
 from devsquad.errors import ProviderError, ProviderTimeout
+from devsquad.models.telemetry import AttemptTrace
 from devsquad.models.usage import ProviderResponse
 
 from .base import Request
@@ -38,7 +40,9 @@ def invoke(
     timeout: int,
     prompt: str = "",
     parse: Callable[[str], ProviderResponse] | None = None,
+    trace: AttemptTrace | None = None,
 ) -> str:
+    started = perf_counter()
     try:
         proc = subprocess.Popen(
             args,
@@ -62,6 +66,9 @@ def invoke(
             raise ProviderTimeout("Provider timed out") from None
     except OSError:
         raise ProviderError("Could not launch provider") from None
+    finally:
+        if trace is not None:
+            trace.subprocess_seconds = perf_counter() - started
     if proc.returncode:
         message = (stderr + stdout).lower()
         if any(
@@ -111,17 +118,31 @@ class CLIProvider(ABC):
             return match.group() if match and len(match.group()) <= 64 else "unknown"
 
     def generate(self, request: Request) -> str | ProviderResponse:
+        trace = request.trace
+
+        def parse(raw: str) -> ProviderResponse:
+            started = perf_counter()
+            try:
+                return self.parse(raw)
+            finally:
+                trace.parsing_seconds = perf_counter() - started
+
+        started = perf_counter()
         with tempfile.TemporaryDirectory() as directory:
             cwd = Path(directory)
-            args = self.command(executable(self.name), cwd)
+            try:
+                args = self.command(executable(self.name), cwd)
+            finally:
+                trace.preparation_seconds = perf_counter() - started
             raw = invoke(
                 args,
                 cwd,
                 self.timeout,
                 request.render(),
-                self.parse if self.structured else None,
+                parse if self.structured else None,
+                trace,
             )
-            return self.parse(raw) if self.structured else raw
+            return parse(raw) if self.structured else raw
 
 
 def supports(help_text: str, flag: str) -> bool:

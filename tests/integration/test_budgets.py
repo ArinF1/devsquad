@@ -117,6 +117,9 @@ def test_saved_reservation_survives_abrupt_stop(tmp_path):
     assert recovered.failure == "budget_exhausted"
     data = measure(recovered)
     assert data.agent_calls[0].attempts == ["interrupted"]
+    assert data.context.total.measured == 1
+    assert data.context.total.elapsed.observed_seconds is None
+    assert data.context.total.subprocess.measured == 0
     assert data.tokens is data.duration_seconds is None
 
 

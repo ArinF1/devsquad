@@ -1,7 +1,7 @@
 from contextlib import nullcontext
 from dataclasses import dataclass
 from importlib.resources import files
-from time import perf_counter
+from time import perf_counter, perf_counter_ns
 
 from pydantic import ValidationError
 
@@ -14,10 +14,19 @@ from devsquad.errors import (
     WorkspaceError,
 )
 from devsquad.models.base import Model
-from devsquad.models.telemetry import AgentCall, CallResult
+from devsquad.models.telemetry import (
+    AgentCall,
+    AttemptTrace,
+    CallResult,
+    RequestProfile,
+)
 from devsquad.models.usage import ProviderResponse, Usage
 from devsquad.providers.base import Provider, Request
 from devsquad.tools.workspace import check_data
+
+
+def _elapsed(start_ns: int) -> float:
+    return (perf_counter_ns() - start_ns) / 1_000_000_000
 
 
 @dataclass(frozen=True)
@@ -47,6 +56,7 @@ class Agent[Input: Model, Output: Model]:
             recorder = Recorder([meter], lambda: None, {}, [], None, None)
         if "repository" in self.input_type.model_fields:
             self.require("snapshot")
+        building = perf_counter_ns()
         request = Request(
             role=self.role,
             instructions=files("devsquad.prompts")
@@ -55,19 +65,31 @@ class Agent[Input: Model, Output: Model]:
             context=self.input_type.model_validate(context).model_copy(deep=True),
             output_schema=self.output_type.model_json_schema(),
         )
-        check_data(request.context.model_dump(mode="json"))
+        construction = _elapsed(building)
+        serializing = perf_counter_ns()
+        profile = RequestProfile(
+            prompt=request.rendered.size,
+            construction_seconds=construction,
+            serialization_seconds=_elapsed(serializing),
+        )
         call = None
         try:
             for attempt in range(retries + 1):
+                waiting = perf_counter_ns()
                 with recorder.serial or nullcontext():
-                    call = recorder.reserve(self.role, call)
+                    call = recorder.reserve(self.role, call, profile)
+                    request.trace = AttemptTrace(admission_seconds=_elapsed(waiting))
                     usage: Usage | None = None
                     outcome = CallResult.ERROR
                     try:
                         response = provider.generate(request)
                         if isinstance(response, ProviderResponse):
                             usage = response.usage
-                        result = self._validate(response)
+                        validating = perf_counter_ns()
+                        try:
+                            result = self._validate(response)
+                        finally:
+                            request.trace.validation_seconds = _elapsed(validating)
                     except (ValidationError, InvalidResponse):
                         outcome = CallResult.INVALID
                         if attempt == retries:
@@ -92,7 +114,8 @@ class Agent[Input: Model, Output: Model]:
                         outcome = CallResult.OK
                         return result
                     finally:
-                        recorder.finish(call, outcome, usage)
+                        request.trace.elapsed_seconds = _elapsed(waiting)
+                        recorder.finish(call, outcome, usage, request.trace)
             raise AssertionError("Invalid retry count")
         finally:
             if call is not None:

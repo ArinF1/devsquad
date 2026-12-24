@@ -2,7 +2,7 @@
 
 from importlib.util import find_spec
 
-from devsquad.config.settings import ProviderName, Role
+from devsquad.config.settings import CodexOptions, ProviderName, Role
 from devsquad.errors import ProviderError, ProviderTimeout
 from devsquad.models.base import Model
 from devsquad.providers.base import Provider
@@ -12,10 +12,12 @@ from devsquad.providers.mock import Mock
 from devsquad.providers.process import CLIProvider
 
 
-def provider(name: ProviderName, timeout: int) -> Provider:
+def provider(
+    name: ProviderName, timeout: int, codex: CodexOptions | None = None
+) -> Provider:
     match name:
         case ProviderName.CODEX:
-            return Codex(timeout)
+            return Codex(timeout, codex)
         case ProviderName.CLAUDE:
             return ClaudeCode(timeout)
         case ProviderName.MOCK:
@@ -31,7 +33,9 @@ class Check(Model):
     structured_output: bool = False
 
 
-def check_providers(selection: dict[Role, ProviderName] | None = None) -> list[Check]:
+def check_providers(
+    selection: dict[Role, ProviderName] | None = None, codex: CodexOptions | None = None
+) -> list[Check]:
     """None means inventory. An explicit selection checks only required tools."""
     names = set(ProviderName) if selection is None else set(selection.values())
     checks = []
@@ -50,7 +54,7 @@ def check_providers(selection: dict[Role, ProviderName] | None = None) -> list[C
             )
         )
     for name in sorted(names):
-        client = provider(name, 10)
+        client = provider(name, 10, codex)
         if not isinstance(client, CLIProvider):
             checks.append(Check(name=name, available=True, detail="available"))
             continue

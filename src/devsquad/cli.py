@@ -97,8 +97,10 @@ def doctor(
     """Inventory tools offline, or require the tools selected by --provider or --config."""
     with handle_errors(json_output):
         selected = config is not None or provider is not None
+        settings = load_settings(config) if selected else None
         checks = check_providers(
-            load_settings(config).providers(provider) if selected else None
+            settings.providers(provider) if settings else None,
+            settings.codex if settings else None,
         )
         if json_output:
             typer.echo(

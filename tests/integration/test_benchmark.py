@@ -44,15 +44,16 @@ def scripted_guest(monkeypatch):
     )
 
     def guest(files, cwd, timeout, program, stdin):
-        _, _, args = json.loads(stdin)
+        module, function, args = json.loads(stdin)
+        task = next(t for t in BENCHMARKS.values() if t.module == module)
         if args == [7, "/", 2] and "//" in files[TASK.filename]:
             return b"3"
         return json.dumps(
             next(
                 c.expected
-                for group in TASK.criteria
+                for group in task.criteria
                 for c in group.cases
-                if c.args == args
+                if c.function == function and c.args == args
             )
         ).encode()
 
@@ -261,6 +262,8 @@ def test_benchmark_cli_json_and_tables(tmp_path, monkeypatch):
     assert "calculator" in cli("list", rich=True)
     good = cli("run", "calculator")
     assert good["simulated"] and good["provider"] == "mock"
+    assert good["schema_version"] == 3
+    assert good["summary"]["efficiency"]["context"]["total"]["measured"] == 5
     bad = cli("run", "calculator", "--mock", "--scenario", "incorrect", expected=1)
     assert bad == cli("report", bad["id"])
     assert "mismatch" in cli("report", bad["id"], rich=True)
@@ -269,6 +272,9 @@ def test_benchmark_cli_json_and_tables(tmp_path, monkeypatch):
     ids = good["id"], bad["id"]
     row = cli("compare", *ids)["benchmarks"][0]
     assert row["first"] == "success" and row["second"] == "incorrect"
+    assert row["second_bytes"] - row["first_bytes"] == row["byte_change"] == 2
+    assert row["relative_byte_change"] == 2 / row["first_bytes"]
+    assert bad["summary"]["efficiency"]["bytes_per_success"] is None
     assert "SIMULATION" in cli("compare", *ids, rich=True)
     assert "error" in cli("run", "unknown", expected=1)
     assert "error" in cli("run", "--mock", "--provider", "codex", expected=1)
@@ -373,3 +379,74 @@ def test_evaluation_duration_zero_stops_before_setup(monkeypatch):
     )
     assert report.results[0].outcome == Outcome.BUDGET
     assert report.summary.efficiency.total.calls == 0
+
+
+def test_standard_request_bounds():
+    # Measured upper bounds for the v1 standard fixtures. See docs/context-efficiency.md.
+    limits = {
+        "calculator": 13094,
+        "validation": 12610,
+        "tasks": 14093,
+        "median": 13428,
+        "refactor": 13661,
+    }
+    report = runner.evaluate(list(BENCHMARKS.values()))
+    assert report.summary.task_completion_rate == 1
+    for result in report.results:
+        context = result.metrics.context
+        assert context.total.attempts == context.total.measured == 5
+        assert context.total.prompt.utf8_bytes <= limits[result.benchmark]
+        assert context.total.prompt.source_references == 2
+        assert context.by_ticket["TASK-1"].attempts == 3
+        assert context.by_agent["product_manager"].prompt.repository_files == 0
+        assert (
+            result.verification_seconds >= 0
+            and result.metrics.inspections[0].qa_seconds >= 0
+        )
+    efficiency = report.summary.efficiency
+    assert efficiency.context.total.prompt.schema_bytes <= 18260
+    assert efficiency.context.total.prompt.repository_files == 14
+    assert efficiency.context.by_ticket == {}
+    assert (
+        efficiency.bytes_per_task
+        == efficiency.bytes_per_success
+        == efficiency.context.total.prompt.utf8_bytes / 5
+    )
+    assert efficiency.seconds_per_success == report.duration_seconds / 5
+    assert efficiency.tokens_per_success is None
+    assert TASK.feature not in report.model_dump_json()
+
+
+def test_inconsistent_context_rejected_and_v2_read_without_backfill(tmp_path):
+    report = runner.evaluate([TASK])
+    store = EvaluationStore(tmp_path)
+    store.save(report)
+    raw = json.loads(store.path(report.id).read_bytes())
+    metrics = raw["results"][0]["metrics"]
+    metrics["context"]["total"]["measured"] -= 1
+    store.path(report.id).write_text(json.dumps(raw))
+    with pytest.raises(WorkspaceError, match="usage"):
+        store.load(report.id)
+
+    raw["schema_version"] = 2
+    del metrics["context"], raw["results"][0]["verification_seconds"]
+    for inspection in metrics["inspections"]:
+        del inspection["qa_seconds"]
+    for call in metrics["agent_calls"]:
+        del call["request"], call["traces"]
+    for key in (
+        "context",
+        "bytes_per_task",
+        "bytes_per_success",
+        "seconds_per_success",
+    ):
+        del raw["summary"]["efficiency"][key]
+    store.path(report.id).write_text(json.dumps(raw))
+    before = store.path(report.id).read_bytes()
+    legacy = store.load(report.id)
+    assert store.path(report.id).read_bytes() == before
+    assert legacy.summary.efficiency.context is None
+    assert legacy.summary.efficiency.total == report.summary.efficiency.total
+    (diff,) = compare(legacy, report)
+    assert diff.first_bytes is diff.byte_change is diff.relative_byte_change is None
+    assert diff.second_bytes > 0

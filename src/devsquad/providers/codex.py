@@ -1,15 +1,24 @@
 from pathlib import Path
 from typing import Any
 
-from devsquad.config.settings import ProviderName
+from devsquad.config.settings import CodexOptions, ProviderName
 from devsquad.models.usage import ProviderResponse, Usage
 
+from .base import Request
 from .process import CLIProvider, invoke, require, supports
 from .structured import count, decode, model_id
 
 
 class Codex(CLIProvider):
     name = "codex"
+
+    def __init__(self, timeout: int, options: CodexOptions | None = None):
+        super().__init__(timeout)
+        self.options = options or CodexOptions()
+
+    def generate(self, request: Request) -> str | ProviderResponse:
+        request.trace.requested = self.options
+        return super().generate(request)
 
     def command(self, binary: str, cwd: Path) -> list[str]:
         flags = ["--ephemeral", "--ignore-user-config", "--skip-git-repo-check"]
@@ -54,6 +63,12 @@ class Codex(CLIProvider):
         ]
         for feature in disabled:
             args.extend(["--disable", feature])
+        if self.options.model:
+            require(help_text, "--model")
+            args.extend(["--model", self.options.model])
+        if effort := self.options.reasoning_effort:
+            require(help_text, "--config", "model_reasoning_effort")
+            args.extend(["-c", f'model_reasoning_effort="{effort}"'])
         self.structured = supports(help_text, "--json")
         if self.structured:
             args.append("--json")

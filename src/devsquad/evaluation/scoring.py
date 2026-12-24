@@ -12,9 +12,11 @@ from devsquad.accounting import Totals, totals
 from devsquad.budgets import Balance
 from devsquad.config.settings import ProviderName, Workflow
 from devsquad.models.base import Model
+from devsquad.models.telemetry import Seconds
 from devsquad.orchestration.state import Run, Status
 
 from .benchmarks import Benchmark, Identifier
+from .context import ContextReport, context_report
 from .metrics import Metrics, rate
 from .verification import Check
 
@@ -32,6 +34,7 @@ class Outcome(StrEnum):
 
 
 class Result(Model):
+    verification_seconds: Seconds | None = None
     benchmark: Identifier
     version: int
     definition_digest: str
@@ -88,6 +91,10 @@ def score(result: Result, task: Benchmark | None = None) -> tuple[Outcome, int |
 
 
 class Efficiency(Model):
+    context: ContextReport | None = None
+    bytes_per_task: float | None = None
+    bytes_per_success: float | None = None
+    seconds_per_success: Seconds | None = None
     total: Totals
     retries: Totals
     unsuccessful_tasks: Totals
@@ -108,9 +115,11 @@ class Summary(Model):
     efficiency: Efficiency | None = None
 
 
-def summarize(results: list[Result], *, legacy: bool = False) -> Summary:
+def summarize(
+    results: list[Result], *, version: int = 3, duration_seconds: float | None = None
+) -> Summary:
     counts = {o: sum(r.outcome == o for r in results) for o in Outcome}
-    if legacy:
+    if version == 1:
         del counts[Outcome.BUDGET], counts[Outcome.UNAVAILABLE]
     attempted = len(results) - counts[Outcome.SKIPPED]
     verified = [r for r in results if r.outcome in (Outcome.SUCCESS, Outcome.INCORRECT)]
@@ -134,7 +143,7 @@ def summarize(results: list[Result], *, legacy: bool = False) -> Summary:
             sum(r.criteria for r in verified),
         ),
     )
-    if legacy or any(
+    if version == 1 or any(
         r.started_at
         and r.outcome not in (Outcome.BUDGET, Outcome.UNAVAILABLE)
         and (not r.metrics or r.metrics.agent_calls is None)
@@ -150,7 +159,15 @@ def summarize(results: list[Result], *, legacy: bool = False) -> Summary:
     ]
     total = totals(calls)
     wins = counts[Outcome.SUCCESS]
+    context = context_report(calls, suite=True) if version >= 3 else None
+    prompt = context.total.prompt if context else None
     summary.efficiency = Efficiency(
+        context=context,
+        bytes_per_task=rate(prompt.utf8_bytes, attempted) if prompt else None,
+        bytes_per_success=rate(prompt.utf8_bytes, wins) if prompt else None,
+        seconds_per_success=duration_seconds / wins
+        if version >= 3 and wins and duration_seconds is not None
+        else None,
         total=total,
         retries=totals(calls, retries=True),
         unsuccessful_tasks=totals(failed),
@@ -167,7 +184,7 @@ def summarize(results: list[Result], *, legacy: bool = False) -> Summary:
 
 
 class Evaluation(Model):
-    schema_version: Literal[1, 2] = 1
+    schema_version: Literal[1, 2, 3] = 1
     budget: Balance | None = None
     duration_seconds: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     id: str = Field(default_factory=lambda: uuid4().hex, pattern=r"^[a-f0-9]{32}$")
@@ -182,6 +199,10 @@ class Evaluation(Model):
 
 
 class Difference(Model):
+    first_bytes: int | None
+    second_bytes: int | None
+    byte_change: int | None
+    relative_byte_change: float | None
     benchmark: Identifier
     same_definition: bool
     first: Outcome | None
@@ -194,18 +215,42 @@ class Difference(Model):
     second_estimated_usd: Decimal | None
 
 
+def prompt_bytes(result: Result | None) -> int | None:
+    if result and result.metrics and result.metrics.context:
+        prompt = result.metrics.context.total.prompt
+        if prompt:
+            return prompt.utf8_bytes
+    return None
+
+
 def compare(first: Evaluation, second: Evaluation) -> list[Difference]:
     left = {r.benchmark: r for r in first.results}
     right = {r.benchmark: r for r in second.results}
     rows = []
     for key in sorted(left.keys() | right.keys()):
         a, b = left.get(key), right.get(key)
+        same = bool(a and b and a.definition_digest == b.definition_digest)
+        before, after = prompt_bytes(a), prompt_bytes(b)
+        change = (
+            after - before
+            if (
+                same
+                and first.simulated == second.simulated
+                and before is not None
+                and after is not None
+            )
+            else None
+        )
         rows.append(
             Difference(
+                first_bytes=before,
+                second_bytes=after,
+                byte_change=change,
+                relative_byte_change=change / before
+                if change is not None and before
+                else None,
                 benchmark=key,
-                same_definition=bool(
-                    a and b and a.definition_digest == b.definition_digest
-                ),
+                same_definition=same,
                 first=a.outcome if a else None,
                 second=b.outcome if b else None,
                 first_seconds=a.metrics.duration_seconds if a and a.metrics else None,
