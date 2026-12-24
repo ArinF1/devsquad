@@ -1,6 +1,6 @@
 """Scripted proposals and deliberately shallow smoke tests for offline exercises."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from devsquad.config.settings import Role
 from devsquad.models.architecture import Architecture
@@ -18,6 +18,7 @@ class Script:
     smoke: str
     correct: str
     incorrect: str
+    additional: dict[str, str] = field(default_factory=dict)
 
 
 SCRIPTS = {
@@ -88,15 +89,54 @@ def label(first, last):
 }
 
 
+MULTI_SCRIPTS = {
+    "shipping": Script(
+        """from delivery.fees import postage
+
+
+def total(subtotal, grams, express=False):
+    return subtotal + postage(grams, express)
+""",
+        "self.assertEqual(subject.total(100, 300, True), 750)",
+        "if grams and express",
+        "if express",
+        {
+            "delivery/fees.py": """def postage(grams, express=False):
+    base = 250 * ((grams + 499) // 500)
+    return base + (400 if grams and express else 0)
+"""
+        },
+    ),
+    "picking": Script(
+        """from .levels import available
+
+
+def ready(rows):
+    items = [sku for sku, *counts in rows if available(*counts)]
+    return items
+""",
+        "self.assertEqual(subject.ready([['C', 2, 1]]), ['C'])",
+        "return items",
+        "return sorted(items)",
+        {
+            "stock/levels.py": """def available(on_hand, reserved=0):
+    return max(0, on_hand - reserved)
+"""
+        },
+    ),
+}
+
+
 class BenchmarkMock(Mock):
     def __init__(self, task_id: str, module: str, feature: str, incorrect: bool):
-        self.script = SCRIPTS[task_id]
+        self.script = (SCRIPTS | MULTI_SCRIPTS)[task_id]
         self.module = module
         self.feature = feature
         self.incorrect = incorrect
 
     def generate(self, request: Request) -> str:
-        path = self.module + ".py"
+        path = self.module.replace(".", "/") + ".py"
+        sources = {path: self.script.source, **self.script.additional}
         match request.role:
             case Role.PRODUCT:
                 return Backlog(
@@ -114,19 +154,28 @@ class BenchmarkMock(Mock):
             case Role.ARCHITECT:
                 return Architecture(
                     specification=self.feature,
-                    system_architecture="One pure module",
+                    system_architecture="Coordinated package changes"
+                    if len(sources) > 1
+                    else "One pure module",
                     api_contracts=[self.feature],
                     database_schema="No storage",
-                    components=[path],
+                    components=list(sources),
                     tradeoffs=["Standard library only"],
                     plan=["Implement the contract", "Run a smoke test"],
                 ).model_dump_json()
             case Role.DEVELOPER:
-                source = self.script.source
-                if self.incorrect:
-                    source = source.replace(self.script.correct, self.script.incorrect)
                 return Implementation(
-                    files=[FileChange(path=path, content=source)],
+                    files=[
+                        FileChange(
+                            path=name,
+                            content=source.replace(
+                                self.script.correct, self.script.incorrect
+                            )
+                            if self.incorrect
+                            else source,
+                        )
+                        for name, source in sources.items()
+                    ],
                     decisions=["Use a pure function"],
                 ).model_dump_json()
             case Role.QA:

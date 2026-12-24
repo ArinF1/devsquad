@@ -33,9 +33,60 @@ The second `project` exits with 1 because the class addition invalidated the pro
 | `analyze` | Checks the current files, reuses valid knowledge or builds a replacement. Initializes storage if necessary. |
 | `analyze --refresh` | Builds a replacement even on a cache hit. |
 | `project` | Reads and verifies, without initializing storage or writing. Missing, invalid and stale profiles produce exit 1 and no profile data. |
+| `impact` | Traces importers of visible Python paths or a pending batch. Rebuilds missing, invalid or stale knowledge in memory only. |
 | `run` | Automatically checks knowledge before technical calls, including on resume. Provider selection and file approval still apply. |
 
-Both analysis commands accept `--json`. A successful lookup has `current=true`. Inspect `previous` for the status before the operation and `rebuilt` for whether parsing was requested. A partial result can be current. Check `summary.complete`, `profile.excluded`, `profile.pruned_directories` and `profile.warnings` before drawing conclusions. A workspace or parser infrastructure error exits with 1.
+For `analyze --json` and `project --json`, a successful lookup has `current=true`. Inspect `previous` for the status before the operation and `rebuilt` for whether parsing was requested. A partial result can be current. Check `summary.complete`, `profile.excluded`, `profile.pruned_directories` and `profile.warnings` before drawing conclusions. A workspace or parser infrastructure error exits with 1.
+
+## Trace change impact
+
+The following disposable example shows a test that imports a caller of the changed module. No saved analysis or provider is needed.
+
+```powershell
+$demo = Join-Path $env:TEMP ("impact-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path "$demo/src/shop", "$demo/tests" | Out-Null
+Set-Content "$demo/src/shop/__init__.py" "" -Encoding ascii
+Set-Content "$demo/src/shop/items.py" "class Item: pass" -Encoding ascii
+Set-Content "$demo/src/shop/cli.py" "from .items import Item" -Encoding ascii
+Set-Content "$demo/tests/test_cli.py" "from shop import cli" -Encoding ascii
+uv run --extra qa devsquad impact src/shop/items.py -w $demo
+$r = uv run --extra qa devsquad impact src/shop/items.py -w $demo --json | ConvertFrom-Json
+$r.current.transitive
+$r.current.affected_tests
+```
+
+```text
+Direct importers (1)
+src/shop/items.py <- src/shop/cli.py
+Transitive importers (1)
+src/shop/items.py <- src/shop/cli.py <- tests/test_cli.py
+Potentially affected tests tests/test_cli.py
+```
+
+Read each arrow as “is imported by” from left to right. In JSON, each entry in `direct` or `transitive` is an array starting at a selected file and ending at its importer. Each hop represents a static internal import. [The traversal](../src/devsquad/repository/impact.py) reverses those edges and visits all selected files first, then their immediate importers, then the next layer. This breadth-first search gives one shortest explanation per other file. Sorting each set of candidates breaks ties. Visiting each file once stops cycles. Selected files remain roots even when they import one another. A selected test also appears in `affected_tests`.
+
+Pass additional paths separated by spaces. Use exact, visible, workspace-relative Python paths with forward slashes. Missing, excluded and unsafe paths fail together with exit 1. `changes` labels the paths `specified`. The command does no Git comparison and has no earlier file contents in this mode. `proposed` and `interface_risks` are null.
+
+### Preview a pending batch
+
+Continue in the same disposable project. The mock proposes a version of `double` that drops the optional argument. The initial workflow pauses with exit 3.
+
+```powershell
+Set-Content "$demo/squad_demo.py" "def double(x, scale=1): return x * scale" -Encoding ascii
+Set-Content "$demo/client.py" "from squad_demo import double" -Encoding ascii
+$pending = uv run --extra qa devsquad run "Double an integer" --mock --allow-edits --review-changes -w $demo --json | ConvertFrom-Json
+uv run --extra qa devsquad diff $pending.run_id -w $demo
+$p = uv run --extra qa devsquad impact --run-id $pending.run_id -w $demo --json | ConvertFrom-Json
+$p.changes
+$p.interface_risks
+$p.proposed.direct
+```
+
+Expect `squad_demo.py` to be `modified`, a `parameters_changed` warning for `double` and a direct path to `client.py`. Only actual additions and modifications relative to the checkpoint appear in `changes`. The command checks the manifest, permissions and size limits and reports the same proposal ID as `diff`. Drift stops the preview. Neither source nor test previews write files or grant approval.
+
+The `cache` field describes the saved profile before inspection. Only a current profile is reused. Otherwise the command parses current files in memory. Compare `current` and `proposed` separately. Adding a module can resolve an earlier missing import. Breaking its syntax can hide a previous caller. Each view records its own fingerprint, scan exclusions, pruned directories, warnings and counts of unresolved and ambiguous imports. Counts cover the whole view. Missing edges can reflect incomplete evidence, dynamic imports or package initialization. Test names and import paths cannot establish coverage or justify skipping other tests.
+
+The isolated parser compares public-by-name classes, functions and direct methods in edited files. It flags disappeared names, changes of kind including async transitions, and changes to the syntax tree of parameters, including defaults and parameter annotations. The comparison discards source locations and keeps expression text out of the report. An unreadable syntax tree yields `unavailable`. An additive optional parameter can trigger a warning. A changed body, return annotation, private method such as `__init__`, decorator or dynamic export can escape detection. Review the diff and run tests even when the list is empty.
 
 ## Read the evidence
 
@@ -54,7 +105,7 @@ flowchart LR
     P --> D[CLI report]
 ```
 
-The diagram shows a write-capable lookup. A read-only miss ends at the freshness check.
+The diagram shows a write-capable lookup. A `project` miss ends at the freshness check. An `impact` miss skips publication.
 
 In the catalog example, the observed statement `from .items import Item` has source `.items` and member `Item`. The analyzer infers an internal edge from `shop.cli` to `shop.items`. The test file points to the same module. Those two edges identify places to inspect before renaming the class. They cannot prove that the test actually exercises it.
 

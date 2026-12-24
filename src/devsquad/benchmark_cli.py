@@ -26,6 +26,7 @@ from devsquad.errors import SquadError
 from devsquad.evaluation.benchmarks import BENCHMARKS
 from devsquad.evaluation.context import ContextReport, Timing, context_report
 from devsquad.evaluation.metrics import measure
+from devsquad.evaluation.multi_module import MULTI_MODULE
 from devsquad.evaluation.runner import evaluate
 from devsquad.evaluation.scoring import Evaluation, Outcome, compare
 from devsquad.evaluation.storage import EvaluationStore
@@ -36,6 +37,8 @@ from devsquad.tools.workspace import Workspace
 benchmark = typer.Typer(
     no_args_is_help=True, help="Evaluate development tasks in disposable workspaces."
 )
+SUITES = {"original": BENCHMARKS, "multi": MULTI_MODULE}
+Suite = Literal["original", "multi"]
 
 
 def percent(value: float | None) -> str:
@@ -207,9 +210,9 @@ def label(report: Evaluation) -> str:
 
 
 @benchmark.command("list")
-def list_benchmarks(json_output: JsonOutput = False) -> None:
-    """List the installed tasks without exposing hidden cases."""
-    tasks = list(BENCHMARKS.values())
+def list_benchmarks(json_output: JsonOutput = False, suite: Suite = "original") -> None:
+    """List tasks in the original or multi-module suite without exposing hidden cases."""
+    tasks = list(SUITES[suite].values())
     if json_output:
         typer.echo(
             json.dumps(
@@ -313,6 +316,7 @@ def display(report: Evaluation, json_output: bool) -> None:
 @benchmark.command("run")
 def run_benchmarks(
     task: Annotated[str | None, typer.Argument()] = None,
+    suite: Suite | None = None,
     mock: bool = False,
     provider: Annotated[
         ProviderName | None,
@@ -327,13 +331,21 @@ def run_benchmarks(
     workspace: Project = Path("."),
     json_output: JsonOutput = False,
 ) -> None:
-    """Run one task or all tasks. CLI limits apply across the entire evaluation."""
+    """Run one named task or a suite (default original). Limits apply to the evaluation."""
     with handle_errors(json_output):
         if mock and provider:
             raise SquadError("Choose --mock or --provider")
-        if task is not None and task not in BENCHMARKS:
-            raise SquadError("Unknown task. Use benchmark list")
-        tasks = [BENCHMARKS[task]] if task else list(BENCHMARKS.values())
+        if task is not None:
+            if suite is not None:
+                raise SquadError("Choose a task or --suite")
+            catalog = BENCHMARKS | MULTI_MODULE
+            if task not in catalog:
+                raise SquadError(
+                    "Unknown task. Use benchmark list or benchmark list --suite multi"
+                )
+            tasks = [catalog[task]]
+        else:
+            tasks = list(SUITES[suite or "original"].values())
         store = EvaluationStore(workspace)
         selected = provider or ProviderName.MOCK
 

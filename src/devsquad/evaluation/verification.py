@@ -10,7 +10,7 @@ from devsquad.errors import SandboxTimeout, SquadError
 from devsquad.models.base import Model
 from devsquad.tools.testing import GuestError, run_guest
 
-from .benchmarks import Benchmark, Case
+from .benchmarks import Benchmark, Case, check_sources
 
 CALL = """
 import importlib, json, sys
@@ -34,14 +34,16 @@ class Check(Model):
     ]
 
 
-def check_case(task: Benchmark, case: Case, source: str, check: Check) -> None:
-    data = json.dumps([task.module, case.function, case.args]).encode()
+def check_case(
+    module: str, case: Case, files: dict[str, str], timeout: int, check: Check
+) -> None:
+    data = json.dumps([module, case.function, case.args]).encode()
     try:
         with TemporaryDirectory() as directory:
             output = run_guest(
-                {task.filename: source},
+                files,
                 Path(directory),
-                task.case_timeout_seconds,
+                timeout,
                 CALL,
                 data,
             )
@@ -70,14 +72,23 @@ def verify(
     check_time: Callable[[], None] = lambda: None,
 ) -> list[Check]:
     results = []
+    check_sources({p: files[p] for p in task.targets if p in files})
     for criterion in task.criteria:
+        required = task.required(criterion)
+        sources = {p: files[p] for p in sorted(required) if p in files}
         for index, case in enumerate(criterion.cases, 1):
             check_time()
             check = Check(
                 criterion=criterion.description, case=index, outcome="missing_module"
             )
-            if task.filename in files:
-                check_case(task, case, files[task.filename], check)
+            if sources.keys() == required:
+                check_case(
+                    criterion.module or task.module,
+                    case,
+                    sources,
+                    task.case_timeout_seconds,
+                    check,
+                )
             results.append(check)
             if check.outcome in ("timeout", "infrastructure_failure"):
                 return results

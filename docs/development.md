@@ -12,9 +12,11 @@ uv run --extra qa mypy src
 uv build --wheel
 uv run --extra qa devsquad benchmark run --mock
 uv run --extra qa devsquad benchmark run --mock --scenario incorrect
+uv run --extra qa devsquad benchmark run --mock --suite multi
+uv run --extra qa devsquad benchmark run --mock --suite multi --scenario incorrect
 ```
 
-The final command should exit with code 1 and classify all five tasks as incorrect. The other checks should exit with 0.
+Both `--scenario incorrect` commands should exit with code 1 and classify every task as `incorrect` (five original and two multi-module). Check for mismatches after passing QA. All other checks should exit with 0.
 
 The default suite (`uv run pytest -v`) uses deterministic mock providers, scripted guest responses and local subprocesses. It needs no authenticated AI tools. The separate sandbox checks exercise mixed unittest outcomes, a correction after real QA feedback, both benchmark scenarios and a candidate attempting to forge a passing verdict. Run both suites together with the command below.
 
@@ -47,6 +49,18 @@ uv run --extra qa pytest -v tests/unit/test_repository.py tests/integration/test
 ```
 
 Follow a file from `tools/workspace.py` through `repository/parser.py`, `imports.py` and `analysis.py`. Inspect the versioned profile in `models.py` within that package. Trace validation and replacement in `storage.py`. Then follow `context.py` into the workflow. The approval recovery test verifies reuse and invalidation across separate runner instances. Keep the parser standard-library only so isolated startup works from a wheel.
+
+## Read change impact and multi-module verification
+
+1. Reproduce the [package example](repository-intelligence.md#trace-change-impact). Sketch the imports in `tests/unit/test_impact.py`. Follow the queue in `repository/impact.py` and the isolated interface comparison in `repository/parser.py`.
+2. Read `tests/integration/test_impact_cli.py`, then `project_cli.py` and `orchestration/approval.py`. Compare the pending batch with the saved manifest and the same proposal ID shown by `diff`.
+3. Start with `evaluation/multi_module.py` and trace one shipping criterion through `Benchmark.required` in `evaluation/benchmarks.py`. Compare the files allowed for postage and checkout. Follow `evaluation/runner.py` into `evaluation/verification.py`, `tools/testing.py` and `evaluation/scoring.py`.
+4. Read `providers/benchmark_mock.py` and `tests/sandbox_check.py` last. Identify the deliberately wrong substitution and predict which cases it changes before running the suite.
+
+```powershell
+uv run --extra qa pytest -v tests/unit/test_impact.py tests/integration/test_impact_cli.py tests/unit/test_multi_module.py tests/integration/test_benchmark.py
+uv run --extra qa pytest -v tests/sandbox_check.py -k package
+```
 
 ## Trace a benchmark
 

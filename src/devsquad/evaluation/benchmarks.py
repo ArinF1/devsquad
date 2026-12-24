@@ -1,14 +1,19 @@
 """Versioned contracts. Only the request and initial source go to a workflow."""
 
+import keyword
 from typing import Annotated, Literal
 
 from pydantic import Field, JsonValue, model_validator
 
 from devsquad.config.settings import Workflow
 from devsquad.models.base import Model, Text
-from devsquad.tools.workspace import check_text
+from devsquad.tools.workspace import check_limits, check_python, check_text
 
 Identifier = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,47}$")]
+ModuleName = Annotated[
+    str,
+    Field(pattern=r"^[a-z][a-z0-9_]{0,47}(\.[a-z][a-z0-9_]{0,47})*$", max_length=512),
+]
 
 
 class Case(Model):
@@ -20,6 +25,17 @@ class Case(Model):
 class Criterion(Model):
     description: Text
     cases: list[Case] = Field(min_length=1, max_length=20)
+    # Omit unused extensions from the original versioned definition digests.
+    module: ModuleName | None = Field(default=None, exclude_if=lambda v: v is None)
+    dependencies: list[ModuleName] = Field(
+        default_factory=list, max_length=20, exclude_if=lambda v: not v
+    )
+
+
+def check_sources(files: dict[str, str]) -> None:
+    check_limits(files)
+    for path, content in files.items():
+        check_python(path, content, qa=False)
 
 
 class Benchmark(Model):
@@ -28,8 +44,11 @@ class Benchmark(Model):
     description: Text
     difficulty: Literal["easy", "medium"]
     request: Text
-    module: Identifier
+    module: ModuleName
     initial_source: str = Field(default="", max_length=60000)
+    fixture: dict[str, str] | None = Field(
+        default=None, min_length=2, max_length=300, exclude_if=lambda v: v is None
+    )
     criteria: list[Criterion] = Field(min_length=1, max_length=10)
     workflow: Workflow = Field(
         default_factory=lambda: Workflow(
@@ -40,16 +59,56 @@ class Benchmark(Model):
 
     @property
     def filename(self) -> str:
-        return self.module + ".py"
+        return self.module.replace(".", "/") + ".py"
+
+    @property
+    def starters(self) -> dict[str, str]:
+        if self.fixture is not None:
+            return self.fixture
+        return {self.filename: self.initial_source} if self.initial_source else {}
+
+    def required(self, group: Criterion) -> set[str]:
+        """Only explicit modules and their package initializers enter this guest."""
+        paths = set()
+        for module in [group.module or self.module, *group.dependencies]:
+            parts = module.split(".")
+            if any(keyword.iskeyword(p) for p in parts):
+                raise ValueError("Invalid Python module")
+            paths.add("/".join(parts) + ".py")
+            for index in range(1, len(parts)):
+                paths.add("/".join(parts[:index]) + "/__init__.py")
+        return paths
+
+    @property
+    def targets(self) -> set[str]:
+        return {p for group in self.criteria for p in self.required(group)}
 
     @property
     def feature(self) -> str:
+        if self.fixture is not None:
+            return f"{self.request} Update the existing modules using only the standard library."
         return f"{self.request} Implement everything in {self.filename} using only the standard library."
 
     @model_validator(mode="after")
     def check_contract(self) -> "Benchmark":
         check_text(self.request)
-        check_text(self.initial_source)
+        targets = self.targets
+        if self.fixture is None:
+            if "." in self.module or any(
+                c.module or c.dependencies for c in self.criteria
+            ):
+                raise ValueError("Package or dependency requires a fixture")
+        elif (
+            self.initial_source
+            or self.fixture.keys() != targets
+            or self.filename not in self.fixture
+        ):
+            raise ValueError(
+                "Fixture must match exactly the required modules and initializers"
+            )
+        if any(path[:-3] + "/__init__.py" in targets for path in targets):
+            raise ValueError("Ambiguous module and package")
+        check_sources(self.starters or {self.filename: ""})
         if len({c.description for c in self.criteria}) != len(self.criteria):
             raise ValueError("Duplicate criterion")
         return self
@@ -63,10 +122,16 @@ def catalog(tasks: list[Benchmark]) -> dict[str, Benchmark]:
 
 
 def criterion(
-    description: str, function: str, *examples: tuple[list[JsonValue], JsonValue]
+    description: str,
+    function: str,
+    *examples: tuple[list[JsonValue], JsonValue],
+    module: str | None = None,
+    dependencies: tuple[str, ...] = (),
 ) -> Criterion:
     return Criterion(
         description=description,
+        module=module,
+        dependencies=list(dependencies),
         cases=[
             Case(function=function, args=args, expected=expected)
             for args, expected in examples

@@ -26,7 +26,7 @@ By default the benchmark provider is mock, even if ordinary workflow settings se
 
 ## What is measured
 
-Each entry in [benchmarks.py](../src/devsquad/evaluation/benchmarks.py) defines an ID, version, difficulty, description, request, target module, optional initial source, workflow limits and acceptance criteria. Each criterion has one or more independent test cases. A case specifies a function, JSON arguments and an expected JSON result.
+Each [benchmark contract](../src/devsquad/evaluation/benchmarks.py) defines an ID, version, difficulty, description, request, target module, optional initial sources, workflow limits and acceptance criteria. Each criterion has one or more independent test cases. A case specifies a function, JSON arguments and an expected JSON result.
 
 | ID | Starting point | Behavior checked | Deliberate defect |
 | --- | --- | --- | --- |
@@ -38,6 +38,26 @@ Each entry in [benchmarks.py](../src/devsquad/evaluation/benchmarks.py) defines 
 
 The initial suite has 15 criteria and 30 cases. Each task allows one revision per ticket and one retry per agent invocation. The deadline is 60 seconds per inference or QA run and 5 seconds per independent case. The existing backlog bound is 25 tickets. These are individual limits. Total elapsed time includes setup and can be longer.
 
+## Multi-module benchmarks
+
+`benchmark list` and `benchmark run` default to the five original tasks. Use `--suite multi` to select the two [package fixtures](../src/devsquad/evaluation/multi_module.py) together. A single ID selects a task from either suite. Each suite run shares one evaluation budget.
+
+```powershell
+uv run --extra qa devsquad benchmark list --suite multi
+uv run --extra qa devsquad benchmark run --mock --suite multi
+uv run --extra qa devsquad benchmark run --mock --suite multi --scenario incorrect
+uv run --extra qa devsquad benchmark run picking --mock --json
+```
+
+The third command exits with 1. Check for `incorrect` and specific mismatches. An infrastructure failure also exits with 1.
+
+| Version 1 fixture | Standard | Faulty | What the smoke test missed |
+| --- | ---: | ---: | --- |
+| `shipping` | 8/8 | 6/8 | One positive-weight example passes. The faulty tariff adds an express surcharge at zero grams. Both the tariff and the checkout in a different package return the wrong amount. |
+| `picking` | 8/8 | 5/8 | A one-item order hides a sort in the picking module. The stock arithmetic stays correct. The caller changes the order of ready items, which also changes the dispatch manifest. |
+
+Both scenarios completed each workflow with a passing smoke test. The standard implementations met 6/6 criteria. The faulty ones met 2/6. Checking individual modules as well as an unchanged caller helps localize a regression. The [prompt measurements](context-efficiency.md#package-fixture-measurements) keep the two suites separate.
+
 ## How independent checks work
 
 ```mermaid
@@ -47,7 +67,7 @@ flowchart TD
     G --> Q[Agent-written QA in WASI and review]
     Q -->|Feedback within budget| G
     Q -->|Completed| S[Confirm final manifest]
-    S -->|Target module only| V[Fresh read-only WASI guest per case]
+    S -->|Declared files for this criterion| V[Fresh read-only WASI guest per case]
     B -->|Function and arguments| V
     V -->|Untrusted JSON value| H[Host comparison]
     B -->|Expected answers| H
@@ -58,9 +78,13 @@ flowchart TD
 
 The graph runs under the existing workspace checks. Editing is allowed inside the disposable project so the bug fix and refactor can replace starter files. Even mock benchmarks run QA in WASI. The ordinary doubling demo remains usable without WASI.
 
-[Static analysis](repository-intelligence.md) runs only on the filtered disposable workspace during benchmarks. Its profile stays there. The five current tasks have no cross-module relationships at the agent input stages. They test compatibility and prompt bounds. The [multi-module fixture](../tests/integration/test_project.py) separately exercises import hints, stale knowledge and exact prompt deltas. A future benchmark with independently verified changes across packages could measure whether the hints improve outcomes.
+[Static analysis](repository-intelligence.md) runs only on the filtered disposable workspace during benchmarks. Its profile stays there. The five original tasks have no cross-module relationships at the agent input stages. Both new tasks exercise internal import hints. The verifier uses an explicit file list for each criterion so an import in generated code cannot expand guest access.
 
-Agents receive the feature and ordinary role inputs. The verifier runs **after** the last agent call. Case definitions stay out of prompts, snapshots, developer feedback and the guest filesystem. Each guest sees the target file read-only, the bundled runtime and one call's inputs. The host compares a single returned JSON value with the expected value, preserving distinctions such as `true`, `1` and `1.0`. Extra stdout, malformed output, a missing module or a guest exception cannot certify a task. A guest cannot grant itself points by printing a verdict. No generated Python runs on the host.
+Agents receive the feature and ordinary role inputs. The verifier runs **after** the last agent call. Case definitions stay out of prompts, snapshots, developer feedback and the guest filesystem. Each guest sees read-only project files for its criterion, the bundled runtime and one call's module, function and arguments over stdin. The host compares a single returned JSON value with the expected value, preserving distinctions such as `true`, `1` and `1.0`. Extra stdout, malformed output, a missing module or a guest exception cannot certify a task. A guest cannot grant itself points by printing a verdict. No generated Python runs on the host.
+
+For example, the standalone postage checks mount only `delivery/__init__.py` and `delivery/fees.py`. Checkout checks also mount `store/__init__.py` and `store/checkout.py`. Generated tests, undeclared helper files, scoring logic and expected answers stay out. A missing required file yields `missing_module` without launching that case. Generated QA separately sees the eligible Python snapshot and its proposed tests.
+
+Fixtures use regular packages rooted in the disposable workspace. Dotted module names map to relative Python paths. Every parent package needs an explicit initializer. The starter file set must exactly match the union of the declared modules and initializers. Keep all required dependencies in the contract, including indirect imports. Path permissions, secret checks and workspace limits apply. The framework cannot infer undeclared runtime dependencies.
 
 ## Interpret the results
 
@@ -125,6 +149,8 @@ Version 3 adds [context measurements](context-efficiency.md) to each workflow's 
 
 Each evaluation writes `.devsquad/evaluations/<evaluation-id>.json` atomically. This Git-ignored report contains UTC timestamps, provider, simulation flag, scenario, task versions and definition digests, workflow and case limits, target source digests when verified, raw measurements, case outcomes and summary. The source revision identifies the DevSquad checkout when available. A `-dirty` suffix flags uncommitted changes to the package or dependency files. Disposable workflow directories are removed. Their run IDs are for correlation within the report. Use `benchmark report` to inspect them.
 
+The definition digest includes fixture contents and per-criterion modules and dependencies. Unused extension fields are omitted to preserve the original five digests. The source digest covers all available declared final files, including dependencies and initializers. The existing report and checkpoint formats are unchanged.
+
 Compare matching task IDs with the same definition digest, source revision, runtime and settings. The comparison shows missing tasks and changed definitions. Read both success rates and durations. A fast provider failure is still a failure. Compare repeated trials before drawing conclusions about reliability. Treat simulation and live runs as separate populations.
 
 **Live calls require explicit selection and may cost money.** The following commands illustrate a future authorized trial. Run the offline provider checks first. Authentication, model choice and availability depend on the installed CLIs.
@@ -139,9 +165,9 @@ uv run --extra qa devsquad benchmark compare $a.id $b.id
 
 ## Add a benchmark
 
-1. Add a `Benchmark` to the catalog with a unique lowercase ID, an explicit version and a small single-module contract. Supply starter code for an edit. Specify edge cases and return types in the public request.
-2. Group independent examples by behavior. For a function that doubles integers, `criterion("Signed inputs", "double", ([-3], -6), ([0], 0))` checks two cases. Keep expected results independent of the scripted solution.
-3. Add a matching `Script` to [benchmark_mock.py](../src/devsquad/providers/benchmark_mock.py). Provide a working source, a smoke assertion and a deliberate substitution that the smoke test misses.
+1. Add a `Benchmark` with a unique lowercase ID, explicit version and public behavior including edge cases and return types. Use `initial_source` for one module or `fixture` for a mapping of multiple paths to starter contents.
+2. Group independent examples by behavior. For a function that doubles integers, `criterion("Signed inputs", "double", ([-3], -6), ([0], 0))` checks two cases. For package fixtures, override the default target with `module=` and list other required dotted modules in `dependencies=`. Keep expected results independent of the scripted solution.
+3. Add a matching `Script` to [benchmark_mock.py](../src/devsquad/providers/benchmark_mock.py). Provide a working source, any `additional` edits, a smoke assertion and a deliberate substitution that the smoke test misses.
 4. Run both scenarios, inspect failing cases, and run the [development checks](development.md). Increment the version when changing an existing contract, inputs, expectations or limits.
 
 ## Current limits

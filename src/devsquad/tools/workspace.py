@@ -56,8 +56,7 @@ def linked(path: Path) -> bool:
     return path.is_symlink() or path.is_junction()
 
 
-def safe_child(root: Path, relative: str) -> Path:
-    path = root
+def check_path(relative: str) -> None:
     for part in relative.split("/"):
         if (
             not re.fullmatch(r"[a-zA-Z0-9_.-]+", part)
@@ -68,6 +67,12 @@ def safe_child(root: Path, relative: str) -> Path:
             or len(part) > 128
         ):
             raise WorkspaceError("Unsafe path")
+
+
+def safe_child(root: Path, relative: str) -> Path:
+    check_path(relative)
+    path = root
+    for part in relative.split("/"):
         path /= part
         if linked(path) or (path / ".git").exists(follow_symlinks=False):
             raise WorkspaceError("Linked paths and nested repositories are forbidden")
@@ -127,6 +132,36 @@ class Snapshot:
     excluded: Counter[Exclusion] = field(default_factory=Counter)
     pruned_directories: int = 0
     other_languages: Counter[str] = field(default_factory=Counter)
+
+
+def check_limits(files: dict[str, str]) -> None:
+    if len(files) > 300 or sum(map(len, files.values())) > 200000:
+        raise WorkspaceError("Proposal exceeds workspace snapshot limit")
+
+
+def proposed_files(files: dict[str, str], changes: list[FileChange]) -> dict[str, str]:
+    updated = files | {edit.path: edit.content for edit in changes}
+    check_limits(updated)
+    return updated
+
+
+def check_python(name: str, content: str, qa: bool) -> None:
+    """Validate a proposed Python file before resolving it against a real root."""
+    parts = name.split("/")
+    if (
+        not name.endswith(".py")
+        or SENSITIVE.search(name)
+        or len(parts) > 20
+        or any(p.startswith(".") or p.lower() in IGNORED for p in parts)
+        or is_test(name) != qa
+        or (qa and not re.fullmatch(r"tests/test_\w+\.py", name))
+    ):
+        raise WorkspaceError("File outside agent permissions")
+    check_path(name)
+    check_text(name)
+    check_text(content)
+    if len(content.encode()) > 60000:
+        raise WorkspaceError("Proposed file too large")
 
 
 def _unreadable(error: OSError) -> None:
@@ -215,21 +250,10 @@ class Workspace:
         seen = set()
         for change in changes:
             name = change.path
-            parts = name.split("/")
-            if (
-                not name.endswith(".py")
-                or SENSITIVE.search(name)
-                or name.lower() in seen
-                or len(parts) > 20
-                or any(p.startswith(".") or p.lower() in IGNORED for p in parts)
-                or is_test(name) != qa
-                or (qa and not re.fullmatch(r"tests/test_\w+\.py", name))
-            ):
+            if name.lower() in seen:
                 raise WorkspaceError("File outside agent permissions")
+            check_python(name, change.content, qa)
             safe_child(self.root, name)
-            check_text(change.content)
-            if len(change.content.encode()) > 60000:
-                raise WorkspaceError("Proposed file too large")
             seen.add(name.lower())
 
     def preflight(

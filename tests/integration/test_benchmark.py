@@ -16,6 +16,7 @@ from devsquad.errors import (
 )
 from devsquad.evaluation import runner, verification
 from devsquad.evaluation.benchmarks import BENCHMARKS
+from devsquad.evaluation.multi_module import MULTI_MODULE
 from devsquad.evaluation.scoring import Outcome, compare, score, summarize
 from devsquad.evaluation.storage import EvaluationStore
 from devsquad.models.usage import ProviderResponse, Usage
@@ -415,6 +416,59 @@ def test_standard_request_bounds():
     assert efficiency.seconds_per_success == report.duration_seconds / 5
     assert efficiency.tokens_per_success is None
     assert TASK.feature not in report.model_dump_json()
+
+
+def test_multi_cli_keeps_cases_private_and_records_all_sources(tmp_path, monkeypatch):
+    seen = []
+    generate = BenchmarkMock.generate
+    task = MULTI_MODULE["shipping"]
+
+    def observe(self, request):
+        text = request.render()
+        assert all(group.description not in text for group in task.criteria)
+        assert "1734" not in text and "1234" not in text
+        if hasattr(request.context, "repository"):
+            assert request.context.repository.keys() == task.fixture.keys()
+        seen.append(request.role)
+        return generate(self, request)
+
+    def guest(files, cwd, timeout, program, stdin):
+        module, function, args = json.loads(stdin)
+        if args == [0, True] and "if express" in files["delivery/fees.py"]:
+            return b"400"
+        case = next(
+            c
+            for group in task.criteria
+            for c in group.cases
+            if (group.module or task.module) == module
+            and c.function == function
+            and c.args == args
+        )
+        return json.dumps(case.expected).encode()
+
+    monkeypatch.setattr(BenchmarkMock, "generate", observe)
+    monkeypatch.setattr(verification, "run_guest", guest)
+    cli = CliRunner()
+    listing = cli.invoke(app, ["benchmark", "list", "--suite", "multi", "--json"])
+    assert [row["id"] for row in json.loads(listing.output)] == list(MULTI_MODULE)
+    assert "criteria" not in listing.output and "fixture" not in listing.output
+    args = ["benchmark", "run", "--mock", "-w", str(tmp_path), "--json"]
+    result = cli.invoke(app, [*args, "--suite", "multi", "--max-calls", "5"])
+    assert result.exit_code == 1, result.output
+    store = EvaluationStore(tmp_path)
+    report = store.load(json.loads(result.output)["id"])
+    good, blocked = report.results
+    assert good.outcome == Outcome.SUCCESS and blocked.outcome == Outcome.BUDGET
+    assert len(seen) == 5 and good.metrics.context.total.prompt.source_references == 4
+    assert report.budget.remaining_calls == 0
+    # Only the dependency differs. The digest must bind it as well as checkout.
+    result = cli.invoke(app, [*args, "shipping", "--scenario", "incorrect"])
+    assert result.exit_code == 1, result.output
+    other = store.load(json.loads(result.output)["id"]).results[0]
+    assert other.outcome == Outcome.INCORRECT
+    assert good.definition_digest == other.definition_digest
+    assert good.source_digest != other.source_digest
+    assert cli.invoke(app, [*args, "shipping", "--suite", "multi"]).exit_code == 1
 
 
 def test_inconsistent_context_rejected_and_v2_read_without_backfill(tmp_path):

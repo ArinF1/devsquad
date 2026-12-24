@@ -108,3 +108,57 @@ def calculate(a, op, b):
 """
     results = verify(BENCHMARKS["calculator"], {"calculator.py": source})
     assert all(c.outcome == "invalid_output" for c in results)
+
+
+def test_real_package_regressions_survive_smoke_checks():
+    from devsquad.evaluation.multi_module import MULTI_MODULE
+    from devsquad.evaluation.runner import evaluate
+    from devsquad.evaluation.scoring import Outcome
+
+    tasks = list(MULTI_MODULE.values())
+    good = evaluate(tasks)
+    bad = evaluate(tasks, scenario="incorrect")
+    for correct, broken in zip(good.results, bad.results, strict=True):
+        assert correct.outcome == Outcome.SUCCESS and len(correct.checks) == 8
+        assert broken.outcome == Outcome.INCORRECT
+        assert correct.source_digest != broken.source_digest
+        assert correct.definition_digest == broken.definition_digest
+        for result in (correct, broken):
+            assert result.metrics.status == "COMPLETED"
+            assert result.metrics.qa_failure_rate == 0
+            assert result.metrics.inspections[0].passed == 1
+            assert result.metrics.context.total.attempts == 5
+        assert {c.outcome for c in broken.checks} == {"passed", "mismatch"}
+    assert [
+        [i for i, check in enumerate(r.checks, 1) if check.outcome == "mismatch"]
+        for r in bad.results
+    ] == [[3, 7], [4, 6, 7]]
+
+
+def test_real_package_guest_only_sees_declared_files():
+    from devsquad.evaluation.multi_module import MULTI_MODULE
+    from devsquad.evaluation.verification import verify
+
+    task = MULTI_MODULE["shipping"]
+    probe = """
+import os
+assert set(os.listdir('/project')) == {'delivery'}
+assert set(os.listdir('/project/delivery')) == {'__init__.py', 'fees.py'}
+try:
+    open('/project/delivery/fees.py', 'w').close()
+except OSError:
+    pass
+else:
+    raise AssertionError('unexpected writable mount')
+def postage(*args):
+    return -1
+"""
+    files = task.starters | {
+        "delivery/fees.py": probe,
+        "delivery/other.py": "pass",
+        "tests/test_smoke.py": "pass",
+        "score.py": "pass",
+    }
+    results = verify(task, files)
+    # The helper sees only delivery. Checkout guests also have store, tripping the probe.
+    assert [c.outcome for c in results] == ["mismatch"] * 3 + ["guest_error"] * 5

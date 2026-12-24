@@ -21,6 +21,8 @@ The reviewer sees previously saved tests. New tests from the concurrent QA call 
 
 The CLI and workflow both call `repository/storage.py` under the existing writer lock when rebuilding. The separate `project` command can check an atomically published artifact without acquiring a write lock. The graph never restores a manifest, ticket, budget or permission from project knowledge.
 
+The read-only [impact command](repository-intelligence.md#trace-change-impact) uses the current profile or analyzes a fresh snapshot in memory. For a pending run it reads the checkpoint, checks its manifest and write policy, then overlays the edits in memory. It computes a separate import graph for that version. It makes no decision, reserves no calls and adds nothing to agent inputs or checkpoints. Always review the diff before approving the exact proposal ID.
+
 ## Why LangGraph
 
 A fixed sequence of functions works until an inspection can send work back to the developer. LangGraph makes the next step a function of validated state and applies a recursion bound. The graph registers each `Step` as a named node. A common wrapper records progress, copies the previous checkpoint, dispatches the step and persists its result. `route` is used at START and after each node. A restored checkpoint can therefore enter at the saved step.
@@ -82,7 +84,7 @@ Call-only budgets allow concurrent inference. Token or estimated-cost caps seria
 
 Version 3 saves the request profile with the first reservation. Each worker records timings locally until the recorder attaches the finished trace under its lock. This keeps another worker's checkpoint free of partially updated timings. [Context aggregation](../src/devsquad/evaluation/context.py) counts the same input again on retries and counts construction once. Provider counters continue to drive limits. The graph records test execution with each inspection and the evaluation runner separately times independent verification.
 
-`benchmark_cli.py` starts the [evaluation runner](evaluation.md), which supplies a disposable workspace and calls the same graph. The graph's `evaluate` node still decides whether a ticket moves forward. Only after the graph finishes does the independent verifier get the final target file. It starts a fresh WASI guest per case and checks the returned value on the host. Expected values, scoring code and reports stay outside the workspace. The evaluation store retains results separately from resumable workflow state.
+`benchmark_cli.py` starts the [evaluation runner](evaluation.md), which supplies a disposable workspace and calls the same graph. The graph's `evaluate` node still decides whether a ticket moves forward. After the graph completes, the runner verifies the final manifest. For each case the independent verifier mounts only the declared modules and their package initializers in a fresh WASI guest and checks the returned value on the host. Expected values, scoring code and reports stay outside the workspace. The evaluation store retains results separately from resumable workflow state.
 
 ## Extending the team
 

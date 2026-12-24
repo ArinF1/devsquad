@@ -131,6 +131,21 @@ The [multi-module approval test](../tests/integration/test_project.py) instead e
 
 The additional 226 bytes identify a dependency of the ticket's `double` module, an existing test of the proposed module and two affected callers. No bytes were saved by this addition. Mocks verify the data path and cost in bytes. Whether a live agent makes better decisions remains unmeasured.
 
+## Package fixture measurements
+
+The read-only impact command adds no fields to agent prompts. Rerunning the original five tasks before and after the change gave identical per-role totals for each scenario. The two new [multi-module tasks](evaluation.md#multi-module-benchmarks) have different requests and starter files. Treat them as a separate baseline. All counts below are UTF-8 bytes with the locked QA environment.
+
+| Role | Original standard | Original incorrect | Change in either original run | Multi standard | Multi incorrect | Existing import hints in each multi run |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Product Manager | 8,450 | 8,450 | 0 | 3,729 | 3,729 | 0 |
+| Architect | 10,915 | 10,915 | 0 | 5,730 | 5,730 | 139 |
+| Developer | 13,692 | 13,692 | 0 | 7,755 | 7,755 | 139 |
+| QA | 17,002 | 17,011 | 0 | 8,733 | 8,731 | 0 |
+| Review | 16,827 | 16,836 | 0 | 8,802 | 8,800 | 139 |
+| **Total** | **66,886** | **66,904** | **0** | **34,749** | **34,745** | **417** |
+
+The multi suite used ten calls per scenario. Shipping measured 17,027 standard and 17,007 faulty bytes. Picking measured 17,722 and 17,738. Only the inspectors saw the changed implementation text. The hint column sums `field_bytes.internal_imports` plus 20 bytes of framing per appearance. The two starter projects contain no test modules at inspection, so QA gets no hint. Every technical role still receives the full eligible snapshot. Standard runs passed 30/30 and 16/16 cases. Independent verification detected all five original and both package defects. These scripted trials measure prompt size and verification behavior. The effect on live model quality is unknown.
+
 ## Provider context, tokenization and caching
 
 One earlier Codex CLI calculator experiment passed six independent cases. Of 55,280 reported tokens, 52,310 were input (94.6%), including 24,192 cached tokens. QA reported the largest input and output. Even the Product Manager used 9,712 input tokens. The saved version-2 report lacks local prompt measurements and a model identifier. No historical prompt sizes can be inferred from this run. The mock baseline does **not** demonstrate a live token, cost, latency or reliability improvement.

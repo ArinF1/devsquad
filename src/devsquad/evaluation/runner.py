@@ -38,8 +38,12 @@ def _run_task(
         result.outcome = Outcome.INFRASTRUCTURE
         result.reason = "WASI unavailable. Install the qa extra."
         return
-    if task.initial_source:
-        safe_child(root, task.filename).write_bytes(task.initial_source.encode())
+    # Revalidate mutable nested fixtures before staging anything.
+    task = Benchmark.model_validate(task.model_dump())
+    for path, content in task.starters.items():
+        target = safe_child(root, path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content.encode())
 
     overrides = {}
     if provider == ProviderName.MOCK:
@@ -65,12 +69,11 @@ def _run_task(
     files = runner.workspace.snapshot()
     if manifest(files) != state.manifest:
         raise SquadError("Benchmark workspace changed")
-    result.source_digest = digest(
-        {task.filename: files[task.filename]} if task.filename in files else {}
-    )
+    targets = {p: files[p] for p in task.targets if p in files}
+    result.source_digest = digest(targets)
     started = perf_counter()
     try:
-        result.checks = verify(task, files, meter.check_time)
+        result.checks = verify(task, targets, meter.check_time)
     finally:
         result.verification_seconds = perf_counter() - started
     meter.check_time()

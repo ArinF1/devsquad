@@ -21,7 +21,14 @@ from devsquad.repository.context import import_map
 from devsquad.repository.models import Profile
 from devsquad.repository.storage import knowledge
 from devsquad.tools.testing import execute
-from devsquad.tools.workspace import Workspace, check_text, digest, is_test, safe_child
+from devsquad.tools.workspace import (
+    Workspace,
+    check_text,
+    digest,
+    is_test,
+    proposed_files,
+    safe_child,
+)
 
 from .approval import pending_changes, preview, proposal_id
 from .routing import evaluate, route
@@ -293,9 +300,7 @@ class WorkflowRunner:
                 expected[edit.path] = actual[edit.path]
         if expected != actual:
             raise WorkspaceError("Workspace changed since checkpoint")
-        updated = files | {edit.path: edit.content for edit in changes}
-        if len(updated) > 300 or sum(map(len, updated.values())) > 200000:
-            raise WorkspaceError("Proposal exceeds workspace snapshot limit")
+        updated = proposed_files(files, changes)
         if state.review_changes and state.approved_proposal != proposal_id(
             state, changes
         ):

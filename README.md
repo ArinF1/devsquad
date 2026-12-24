@@ -44,19 +44,23 @@ DEMO-1 revision 0 | QA PASSED | 2 passed, 0 failed, 0 errors, 0 skipped | Code r
 ```powershell
 uv run devsquad analyze -w $demo
 uv run devsquad project -w $demo --json
+uv run devsquad impact squad_demo.py -w $demo --json
 uv run devsquad analyze -w $demo --refresh
 ```
 
 `analyze` refreshes missing, invalid or stale knowledge automatically. `project` checks the saved profile without writing and exits with 1 if it cannot return current knowledge. Inspect warnings and exclusions even on success. A workflow checks the same profile automatically before technical calls. Optional import maps identify related modules while preserving the full eligible snapshot.
 
+After the quick start, `impact` traces the demo module to its test. Supply one or more visible Python paths using forward slashes. For a pending change, use `impact --run-id` to compare current and proposed callers and flag possible interface changes. Both modes are read-only. See the [package walkthrough](docs/repository-intelligence.md#trace-change-impact).
+
 ## Evaluate the team offline
 
-The five [benchmarks](docs/evaluation.md) exercise arithmetic, validation, task management, bug fixing and refactoring. Each runs the full graph in a fresh directory. An independent verifier checks the resulting module against hidden cases in WASI. The QA extra is required even for simulated benchmarks.
+The [original five benchmarks](docs/evaluation.md) exercise arithmetic, validation, task management, bug fixing and refactoring. A separate [multi-module suite](docs/evaluation.md#multi-module-benchmarks) checks shipping charges across packages and a dispatch order regression. Each runs the full graph in a fresh directory. An independent verifier checks the resulting code against hidden cases in WASI. The QA extra is required even for simulated benchmarks.
 
 ```powershell
 uv sync --extra qa
 uv run --extra qa devsquad benchmark list
 uv run --extra qa devsquad benchmark run --mock
+uv run --extra qa devsquad benchmark run --mock --suite multi
 uv run --extra qa devsquad benchmark run calculator --mock --scenario incorrect
 uv run --extra qa devsquad benchmark history
 ```
@@ -142,11 +146,12 @@ Copy-Item -Recurse examples/demo $review
 uv run devsquad run "Double an integer" --mock --review-changes -w $review
 $run = Read-Host "Run ID from the summary"
 uv run devsquad diff $run -w $review
+uv run devsquad impact --run-id $run -w $review
 $proposal = Read-Host "Proposal ID from the diff"
 uv run devsquad approve $run $proposal -w $review
 ```
 
-Repeat the last three commands for each new proposal. To decline a batch, run `uv run devsquad reject $run $proposal -w $review` instead of approving. Rejection stops this run and keeps earlier approved files. A proposal covers one source or test batch. No files in the batch are written until approved. Tests can run in isolation before their files are published. Runtime artifacts are saved throughout.
+For each new proposal, repeat from `diff` onward. To decline a batch, run `uv run devsquad reject $run $proposal -w $review` instead of approving. Rejection stops this run and keeps earlier approved files. A proposal covers one source or test batch. No files in the batch are written until approved. Tests can run in isolation before their files are published. Runtime artifacts are saved throughout.
 
 `AWAITING_APPROVAL` has exit code 3. `resume` cannot bypass a pending decision. Approval continues the workflow and may make paid calls if you selected live providers. Existing source still requires `--allow-edits`.
 

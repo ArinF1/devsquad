@@ -1,11 +1,13 @@
 """Run as an isolated script. Only the standard library and JSON cross this boundary."""
 
 import ast
+import hashlib
 import json
 import re
 import sys
 import tomllib
 import warnings
+from collections.abc import Iterator
 from typing import Any
 
 
@@ -45,17 +47,37 @@ def _main(node: ast.stmt) -> bool:
     )
 
 
-def python(source: str) -> dict[str, object]:
-    tree = ast.parse(source)
-    symbols = []
-    imports: set[tuple[str, str]] = set()
+def _definitions(
+    tree: ast.Module,
+) -> Iterator[tuple[str, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef]]:
     for item in tree.body:
         if isinstance(item, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            symbols.append(_symbol(item))
+            yield "", item
         if isinstance(item, ast.ClassDef):
             for method in item.body:
                 if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    symbols.append(_symbol(method, item.name + "."))
+                    yield item.name + ".", method
+
+
+def interfaces(source: str) -> dict[str, tuple[object, str]]:
+    """Compare parameter syntax without returning defaults or annotations."""
+    result = {}
+    for owner, node in _definitions(ast.parse(source)):
+        symbol = _symbol(node, owner)
+        if symbol["public_by_name"]:
+            signature = (
+                ""
+                if isinstance(node, ast.ClassDef)
+                else hashlib.sha256(ast.dump(node.args).encode()).hexdigest()
+            )
+            result[owner + node.name] = (symbol["kind"], signature)
+    return result
+
+
+def python(source: str) -> dict[str, object]:
+    tree = ast.parse(source)
+    symbols = [_symbol(node, owner) for owner, node in _definitions(tree)]
+    imports: set[tuple[str, str]] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             imports.update((_name(a.name), "") for a in node.names)
@@ -118,7 +140,9 @@ if __name__ == "__main__":
     for path, source in json.load(sys.stdin.buffer).items():
         try:
             if path.endswith(".py"):
-                result[path] = python(source)
+                result[path] = (
+                    interfaces(source) if "--interfaces" in sys.argv else python(source)
+                )
             elif path == "pyproject.toml":
                 result[path] = configuration(source)
         except (

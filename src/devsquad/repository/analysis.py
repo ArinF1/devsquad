@@ -16,7 +16,7 @@ from .imports import cycles, module_name, resolve
 from .models import File, Kind, Module, Profile, Project, Summary, Warning
 
 
-def _parse(files: dict[str, str]) -> dict[str, Any]:
+def parse(files: dict[str, str], *, interfaces: bool = False) -> dict[str, Any]:
     inputs = {
         p: text
         for p, text in files.items()
@@ -33,6 +33,7 @@ def _parse(files: dict[str, str]) -> dict[str, Any]:
                     "-I",
                     "-S",
                     str(Path(__file__).with_name("parser.py").resolve()),
+                    *(["--interfaces"] if interfaces else []),
                 ],
                 input=json.dumps(inputs).encode(),
                 cwd=cwd,
@@ -52,7 +53,7 @@ def _parse(files: dict[str, str]) -> dict[str, Any]:
 def analyze(snapshot: Snapshot) -> Profile:
     started = perf_counter()
     files = snapshot.files
-    parsed = _parse(files)
+    parsed = parse(files)
     project = Project()
     inventory = []
     modules = []
