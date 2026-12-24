@@ -58,6 +58,8 @@ flowchart TD
 
 The graph runs under the existing workspace checks. Editing is allowed inside the disposable project so the bug fix and refactor can replace starter files. Even mock benchmarks run QA in WASI. The ordinary doubling demo remains usable without WASI.
 
+[Static analysis](repository-intelligence.md) runs only on the filtered disposable workspace during benchmarks. Its profile stays there. The five current tasks have no cross-module relationships at the agent input stages. They test compatibility and prompt bounds. The [multi-module fixture](../tests/integration/test_project.py) separately exercises import hints, stale knowledge and exact prompt deltas. A future benchmark with independently verified changes across packages could measure whether the hints improve outcomes.
+
 Agents receive the feature and ordinary role inputs. The verifier runs **after** the last agent call. Case definitions stay out of prompts, snapshots, developer feedback and the guest filesystem. Each guest sees the target file read-only, the bundled runtime and one call's inputs. The host compares a single returned JSON value with the expected value, preserving distinctions such as `true`, `1` and `1.0`. Extra stdout, malformed output, a missing module or a guest exception cannot certify a task. A guest cannot grant itself points by printing a verdict. No generated Python runs on the host.
 
 ## Interpret the results

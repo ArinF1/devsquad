@@ -38,6 +38,16 @@ Get-Content "$demo\.devsquad\runs\*\test_report.json"
 
 Start with `tests/integration/test_workflow.py`. The scripted provider changes just one mock response so you can see exactly which event causes a revision. Follow the ticket from `models/task.py` to `agents/team.py`, then through `orchestration/state.py`, `routing.py` and `graph.py`. Read the provider code last.
 
+## Trace project analysis
+
+Follow the [catalog walkthrough](repository-intelligence.md#try-it-in-a-disposable-project) to observe a stale read and refresh. Run the focused offline checks with the following command.
+
+```powershell
+uv run --extra qa pytest -v tests/unit/test_repository.py tests/integration/test_project.py
+```
+
+Follow a file from `tools/workspace.py` through `repository/parser.py`, `imports.py` and `analysis.py`. Inspect the versioned profile in `models.py` within that package. Trace validation and replacement in `storage.py`. Then follow `context.py` into the workflow. The approval recovery test verifies reuse and invalidation across separate runner instances. Keep the parser standard-library only so isolated startup works from a wheel.
+
 ## Trace a benchmark
 
 Follow [the evaluation guide](evaluation.md) to compare a working and a faulty calculator. Start with `tests/integration/test_benchmark.py` for controlled failures, then `tests/sandbox_check.py` for real WASI execution. When changing a task contract, update its version, cases and mock examples together. Confirm that the deliberately faulty version still completes the graph and fails independent verification.

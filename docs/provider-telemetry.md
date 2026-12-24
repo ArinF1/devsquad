@@ -68,6 +68,8 @@ Both adapters use `tokens = input_tokens + output_tokens`. The counters describe
 
 ## Relate prepared requests to attempts
 
+Repository analysis is local work. Standalone `analyze` and `project` consume no provider reservations. Inside a workflow, scanning and parsing count toward active time before agent input construction. The parser subprocess is outside the CLI provider timing. Optional `field_bytes.internal_imports` contributes to the existing version 3 prompt breakdown on each attempt. Only the numeric contribution enters telemetry. The separate [project profile](repository-intelligence.md) holds the observations.
+
 See [context efficiency](context-efficiency.md) for the exact rendering, model options and stage boundaries. A version 3 `agent_calls` record stores one `request.prompt` size breakdown and per-attempt `traces[i]` aligned with `usage[i]` and `attempts[i]`. The reservation is durable before dispatch. A crash may leave a null trace even though the input was prepared. Only the CLI subprocess stage includes the full provider wait. Preparation includes local capability checks.
 
 An optional `[codex]` configuration selects a requested model or reasoning effort for Codex roles. The installed CLI must advertise the corresponding options. Check `traces[i].requested` separately from `usage[i].models`. No pricing lookup uses a requested name. The program has no independent confirmation of the model or effective reasoning effort.

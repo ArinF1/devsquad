@@ -1,5 +1,9 @@
 """Each declaration binds a role to exactly one context and response type."""
 
+from typing import Annotated
+
+from pydantic import Field
+
 from devsquad.config.settings import Role
 from devsquad.models.architecture import Architecture
 from devsquad.models.base import Model, Text
@@ -7,6 +11,7 @@ from devsquad.models.implementation import Implementation
 from devsquad.models.review import Review
 from devsquad.models.task import Backlog, Ticket
 from devsquad.models.testing import TestPlan, TestReport
+from devsquad.repository.context import ImportMap
 
 from .base import Agent
 
@@ -15,9 +20,13 @@ class Feature(Model):
     request: Text
 
 
+ImportHint = Annotated[ImportMap | None, Field(exclude_if=lambda value: value is None)]
+
+
 class DesignInput(Model):
     tickets: list[Ticket]
     repository: dict[str, str]
+    internal_imports: ImportHint = None
 
 
 class Feedback(Model):
@@ -31,6 +40,7 @@ class BuildInput(Model):
     repository: dict[str, str]
     feedback: list[Feedback]
     editable: list[str]
+    internal_imports: ImportHint = None
 
 
 class Inspection(Model):
@@ -39,6 +49,7 @@ class Inspection(Model):
     repository: dict[str, str]
     implementation: Implementation
     revision: str
+    internal_imports: ImportHint = None
 
 
 product_manager = Agent(Role.PRODUCT, Feature, Backlog, ())

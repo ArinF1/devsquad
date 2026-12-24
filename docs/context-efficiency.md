@@ -112,6 +112,25 @@ print(report.summary.task_completion_rate, sum(len(r.checks) for r in report.res
 '@ | uv run --extra qa python -
 ```
 
+## Repository import hints
+
+The [repository analyzer](repository-intelligence.md) supplies optional `internal_imports` values to technical roles. Empty or oversized maps are absent from JSON. The shared untrusted-input instruction remains in force. A compact value can add up to 512 bytes and the key and separators add 20 framing bytes. Inspect `prompt.field_bytes.internal_imports` and the change in `framing_bytes` separately. No eligible source is removed.
+
+The five standard mock tasks measured 66,886 bytes both before and after integration. Every role retained its optimized total above. The faulty scenario measured 66,904 bytes. Neither scenario had an applicable map. All 30 standard cases passed and every defective task failed independent verification.
+
+The [multi-module approval test](../tests/integration/test_project.py) instead exercises each projection. For the same mock invocation, render with the map and again with just that optional field absent. The following measurements include framing.
+
+| Role | Without hint | With hint | Added value | Added framing |
+| --- | ---: | ---: | ---: | ---: |
+| Product Manager | 1,442 | 1,442 | 0 | 0 |
+| Architect | 1,900 | 1,945 | 25 | 20 |
+| Developer | 2,002 | 2,047 | 25 | 20 |
+| QA | 2,595 | 2,651 | 36 | 20 |
+| Review | 2,560 | 2,640 | 60 | 20 |
+| **Total** | **10,499** | **10,725** | **146** | **80** |
+
+The additional 226 bytes identify a dependency of the ticket's `double` module, an existing test of the proposed module and two affected callers. No bytes were saved by this addition. Mocks verify the data path and cost in bytes. Whether a live agent makes better decisions remains unmeasured.
+
 ## Provider context, tokenization and caching
 
 One earlier Codex CLI calculator experiment passed six independent cases. Of 55,280 reported tokens, 52,310 were input (94.6%), including 24,192 cached tokens. QA reported the largest input and output. Even the Product Manager used 9,712 input tokens. The saved version-2 report lacks local prompt measurements and a model identifier. No historical prompt sizes can be inferred from this run. The mock baseline does **not** demonstrate a live token, cost, latency or reliability improvement.

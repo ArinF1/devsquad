@@ -7,13 +7,19 @@ A run begins in `cli.run`. The user chooses a workspace and optionally a TOML fi
 Before entering the graph, the runner uses the same offline checks as `doctor`. It probes each selected CLI once per check and looks for the optional WASI package when QA uses a live provider. A missing dependency stops the workflow before inference. Each CLI adapter also verifies its restrictions when preparing an individual call.
 
 1. The Product Manager receives only the feature. `Backlog` validates IDs, rejects missing dependencies and cycles, and puts prerequisites first. It chooses the first ready ticket in the original order to keep the result predictable.
-2. The Architect sees all ordered tickets and a filtered repository snapshot. One design covers the backlog.
+2. The Architect sees all ordered tickets and a filtered repository snapshot. Technical inputs can include role-specific internal import maps. One design covers the backlog.
 3. The Developer sees one ticket, the design, the current snapshot, editable paths and previous QA and review feedback for that ticket. The result is a list of complete file proposals with decisions.
 4. DevSquad checks the proposed source paths, saves the proposal and checks the write policy. If human review is enabled, a changed batch waits for approval before writing. A SHA-256 manifest records the expected contents of each visible file.
 5. QA and Review each receive a deep copy of the same inspection input, including a digest identifying the whole snapshot. They run in a thread pool with one or two workers. Their only outputs are data. The reviewer can return findings and a verdict. QA can propose new tests.
 6. The runner executes the approved test command against that revision plus the proposed tests. It saves the report, test sources, review, implementation and digest together as an `Attempt`. The evaluation step checks for outside changes before publishing tests and choosing the next step.
 
 The reviewer sees previously saved tests. New tests from the concurrent QA call become visible on the next cycle. Each agent starts a fresh conversation. The developer never receives a provider's private reasoning or raw console transcript.
+
+## Project knowledge and workflow state
+
+[Repository intelligence](repository-intelligence.md) is a derived view of the workspace. The graph checks the per-file manifest before looking up that view. It uses the same in-memory files for the lookup and agent snapshot. The Architect and Developer can reuse one analysis. After an edit, inspection uses the new fingerprint, with separate hints for QA and Review over the same revision. A failed parse leaves the file in the snapshot. An unavailable parser stops the step without sending stale hints.
+
+The CLI and workflow both call `repository/storage.py` under the existing writer lock when rebuilding. The separate `project` command can check an atomically published artifact without acquiring a write lock. The graph never restores a manifest, ticket, budget or permission from project knowledge.
 
 ## Why LangGraph
 

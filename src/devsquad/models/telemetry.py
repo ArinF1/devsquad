@@ -18,6 +18,7 @@ Component = Literal[
     "ticket",
     "architecture",
     "repository",
+    "internal_imports",
     "implementation",
     "revision",
     "editable",

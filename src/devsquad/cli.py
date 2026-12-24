@@ -23,6 +23,7 @@ from devsquad.evaluation.metrics import measure
 from devsquad.orchestration.graph import WorkflowRunner
 from devsquad.orchestration.state import Run, Status, Step
 from devsquad.orchestration.storage import Store
+from devsquad.project_cli import analyze, project
 from devsquad.providers.diagnostics import check_providers
 from devsquad.tools.workspace import Workspace
 
@@ -33,6 +34,8 @@ app = typer.Typer(
 )
 app.add_typer(benchmark, name="benchmark")
 app.command()(metrics)
+app.command()(analyze)
+app.command()(project)
 
 
 def summary(state: Run) -> None:

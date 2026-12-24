@@ -5,7 +5,10 @@ import json
 import os
 import re
 import tempfile
+from collections import Counter
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from devsquad.errors import WorkspaceError
 from devsquad.models.implementation import FileChange
@@ -49,6 +52,10 @@ def check_data(value: object) -> None:
             check_data(item)
 
 
+def linked(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
 def safe_child(root: Path, relative: str) -> Path:
     path = root
     for part in relative.split("/"):
@@ -62,10 +69,12 @@ def safe_child(root: Path, relative: str) -> Path:
         ):
             raise WorkspaceError("Unsafe path")
         path /= part
-        if path.is_symlink() or path.is_junction() or (path / ".git").exists():
+        if linked(path) or (path / ".git").exists(follow_symlinks=False):
             raise WorkspaceError("Linked paths and nested repositories are forbidden")
         if path.is_file() and path.stat().st_nlink != 1:
             raise WorkspaceError("Hard links are forbidden")
+        if path.exists() and not (path.is_dir() or path.is_file()):
+            raise WorkspaceError("Special files are forbidden")
     if not path.resolve().is_relative_to(root):
         raise WorkspaceError("Path outside workspace")
     return path
@@ -96,8 +105,39 @@ def is_test(name: str) -> bool:
     )
 
 
+Exclusion = Literal["protected", "oversized", "encoding", "unsupported"]
+LANGUAGES = {
+    ".ts": "TypeScript",
+    ".tsx": "TypeScript",
+    ".js": "JavaScript",
+    ".jsx": "JavaScript",
+    ".rs": "Rust",
+    ".go": "Go",
+    ".java": "Java",
+    ".rb": "Ruby",
+    ".c": "C",
+    ".cpp": "C++",
+    ".cs": "C#",
+}
+
+
+@dataclass
+class Snapshot:
+    files: dict[str, str] = field(default_factory=dict, repr=False)
+    excluded: Counter[Exclusion] = field(default_factory=Counter)
+    pruned_directories: int = 0
+    other_languages: Counter[str] = field(default_factory=Counter)
+
+
+def _unreadable(error: OSError) -> None:
+    raise WorkspaceError("Cannot enumerate workspace") from None
+
+
 class Workspace:
     def __init__(self, root: Path):
+        absolute = root.absolute()
+        if any(linked(p) for p in (*reversed(absolute.parents), absolute)):
+            raise WorkspaceError("Select an unlinked project directory")
         self.root = root.resolve(strict=True)
         if (
             not self.root.is_dir()
@@ -108,35 +148,60 @@ class Workspace:
         self.storage = safe_child(self.root, ".devsquad")
 
     def snapshot(self) -> dict[str, str]:
-        files: dict[str, str] = {}
+        return self.scan().files
+
+    def scan(self) -> Snapshot:
+        result = Snapshot()
+        files = result.files
         size = 0
-        for directory, dirs, names in self.root.walk():
+        for directory, dirs, names in self.root.walk(on_error=_unreadable):
+            if directory == self.root and ".devsquad" in dirs:
+                dirs.remove(".devsquad")
+            before = len(dirs)
             dirs[:] = sorted(
                 d
                 for d in dirs
                 if not d.startswith(".")
                 and d.lower() not in IGNORED
-                and not (directory / d).is_junction()
-                and not (directory / d / ".git").exists()
+                and not linked(directory / d)
+                and not (directory / d / ".git").exists(follow_symlinks=False)
             )
+            result.pruned_directories += before - len(dirs)
             for name in sorted(names):
                 if not (
                     name.endswith(".py") or name in {"pyproject.toml", "README.md"}
                 ):
+                    result.excluded["unsupported"] += 1
+                    # Inventory only the extension. Never open unsupported content.
+                    language = LANGUAGES.get(Path(name).suffix.lower())
+                    if (
+                        language
+                        and not name.startswith(".")
+                        and not SENSITIVE.search(name)
+                    ):
+                        result.other_languages[language] += 1
                     continue
                 rel = (directory / name).relative_to(self.root).as_posix()
                 try:
+                    check_text(rel)
                     path = safe_child(self.root, rel)
                     if (
                         SENSITIVE.search(rel)
                         or name.startswith(".")
                         or not path.is_file()
-                        or path.stat().st_size > 60000
                     ):
+                        result.excluded["protected"] += 1
+                        continue
+                    if path.stat().st_size > 60000:
+                        result.excluded["oversized"] += 1
                         continue
                     data = path.read_bytes().decode()
                     check_text(data)
-                except (UnicodeError, WorkspaceError):
+                except UnicodeError:
+                    result.excluded["encoding"] += 1
+                    continue
+                except WorkspaceError:
+                    result.excluded["protected"] += 1
                     continue
                 size += len(data)
                 if size > 200000 or len(files) >= 300:
@@ -144,7 +209,7 @@ class Workspace:
                         "Select a smaller Python workspace (200k characters, 300 files)"
                     )
                 files[rel] = data
-        return files
+        return result
 
     def validate(self, changes: list[FileChange], qa: bool) -> None:
         seen = set()

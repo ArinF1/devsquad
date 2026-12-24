@@ -17,6 +17,9 @@ from devsquad.models.telemetry import CallResult, Telemetry
 from devsquad.providers.base import Provider
 from devsquad.providers.diagnostics import check_providers, provider
 from devsquad.providers.process import CLIProvider
+from devsquad.repository.context import import_map
+from devsquad.repository.models import Profile
+from devsquad.repository.storage import knowledge
 from devsquad.tools.testing import execute
 from devsquad.tools.workspace import Workspace, check_text, digest, is_test, safe_child
 
@@ -318,10 +321,17 @@ class WorkflowRunner:
         return True
 
     def _step(self, s: Run, clients: dict[Role, Provider], recorder: Recorder) -> None:
-        repo = self.workspace.snapshot()
+        snapshot = self.workspace.scan()
+        repo = snapshot.files
         retries = s.workflow.retries
         if s.step not in (Step.WRITE, Step.EVALUATE) and manifest(repo) != s.manifest:
             raise WorkspaceError("Workspace changed since checkpoint")
+
+        def current_profile() -> Profile:
+            profile = knowledge(self.store.root, snapshot).profile
+            assert profile
+            return profile
+
         match s.step:
             case Step.PRODUCT:
                 backlog = team.product_manager.run(
@@ -334,7 +344,13 @@ class WorkflowRunner:
                 s.step = Step.ARCHITECT
             case Step.ARCHITECT:
                 s.architecture = team.architect.run(
-                    team.DesignInput(tickets=s.tickets, repository=repo),
+                    team.DesignInput(
+                        tickets=s.tickets,
+                        repository=repo,
+                        internal_imports=import_map(
+                            current_profile(), repo, Role.ARCHITECT
+                        ),
+                    ),
                     clients[Role.ARCHITECT],
                     retries,
                     recorder=recorder,
@@ -347,6 +363,19 @@ class WorkflowRunner:
                     ticket=s.current,
                     architecture=s.architecture,
                     repository=repo,
+                    internal_imports=import_map(
+                        current_profile(),
+                        repo,
+                        Role.DEVELOPER,
+                        task=" ".join(
+                            [
+                                s.current.title,
+                                s.current.description,
+                                s.current.user_story,
+                                *s.current.acceptance_criteria,
+                            ]
+                        ),
+                    ),
                     editable=[
                         p
                         for p in repo
@@ -370,7 +399,7 @@ class WorkflowRunner:
                 if self._apply(s, repo, s.implementation.files, False):
                     s.step = Step.INSPECT
             case Step.INSPECT:
-                self._inspect(s, repo, clients, recorder)
+                self._inspect(s, repo, clients, recorder, current_profile())
                 s.step = Step.EVALUATE
             case Step.EVALUATE:
                 attempt = s.attempts[-1]
@@ -393,6 +422,7 @@ class WorkflowRunner:
         repo: dict[str, str],
         clients: dict[Role, Provider],
         recorder: Recorder,
+        profile: Profile,
     ) -> None:
         assert s.implementation and s.architecture
         context = team.Inspection(
@@ -402,19 +432,26 @@ class WorkflowRunner:
             implementation=s.implementation,
             revision=digest(repo),
         )
+        changed = {f.path for f in s.implementation.files}
+
+        def inspection(role: Role) -> team.Inspection:
+            data = context.model_copy()
+            data.internal_imports = import_map(profile, repo, role, changed=changed)
+            return data
+
         with ThreadPoolExecutor(
             max_workers=2 if s.workflow.parallel_reviews else 1
         ) as pool:
             qa = pool.submit(
                 team.qa.run,
-                context,
+                inspection(Role.QA),
                 clients[Role.QA],
                 s.workflow.retries,
                 recorder=recorder,
             )
             review = pool.submit(
                 team.reviewer.run,
-                context,
+                inspection(Role.REVIEW),
                 clients[Role.REVIEW],
                 s.workflow.retries,
                 recorder=recorder,

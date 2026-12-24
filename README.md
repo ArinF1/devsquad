@@ -14,6 +14,7 @@ uv run devsquad doctor
 $demo = Join-Path $env:TEMP ("devsquad-" + [guid]::NewGuid())
 Copy-Item -Recurse examples/demo $demo
 uv run devsquad init --workspace $demo
+uv run devsquad analyze -w $demo
 uv run devsquad run "Double an integer" --mock --workspace $demo
 uv run devsquad status -w $demo
 uv run devsquad history -w $demo
@@ -35,6 +36,18 @@ COMPLETED
 DEMO-1  DONE  Double an integer (simulation)
 DEMO-1 revision 0 | QA PASSED | 2 passed, 0 failed, 0 errors, 0 skipped | Code review APPROVED
 ```
+
+## Understand an existing project offline
+
+[Repository intelligence](docs/repository-intelligence.md) inventories the filtered workspace, parses Python definitions and imports, and reads selected project metadata without running project code or calling a provider. Run from the trusted DevSquad checkout. Use a small target you are authorized to inspect.
+
+```powershell
+uv run devsquad analyze -w $demo
+uv run devsquad project -w $demo --json
+uv run devsquad analyze -w $demo --refresh
+```
+
+`analyze` refreshes missing, invalid or stale knowledge automatically. `project` checks the saved profile without writing and exits with 1 if it cannot return current knowledge. Inspect warnings and exclusions even on success. A workflow checks the same profile automatically before technical calls. Optional import maps identify related modules while preserving the full eligible snapshot.
 
 ## Evaluate the team offline
 
@@ -139,7 +152,7 @@ Repeat the last three commands for each new proposal. To decline a batch, run `u
 
 ## Use live providers
 
-For an existing project, run DevSquad from this checkout and pass the project directory with `-w`. The optional `init` command creates local storage. It does not analyze the repository or start agents. Give `run` a concrete feature request with constraints and acceptance criteria. The Product Manager plans from that request. The Architect and subsequent roles also receive the filtered project snapshot.
+For an existing project, run DevSquad from this checkout and pass the project directory with `-w`. The optional `init` command creates local storage. Use `analyze` to review the project offline. Give `run` a concrete feature request with constraints and acceptance criteria. The Product Manager plans from that request. The Architect and subsequent roles also receive the filtered project snapshot and applicable internal import hints.
 
 Start with a clean working tree on a separate project branch. Add `--review-changes` to inspect each batch and `--allow-edits` only if you intend to change existing source. Approval controls file writes. Provider calls can already have consumed usage before you see a diff.
 
@@ -213,7 +226,7 @@ A successful `reject` command exits with 0 and marks the run `REJECTED`. Resumin
 - Providers receive filtered data over stdin. DevSquad requires restricted CLI modes and applies validated proposals itself. A current native executable is required on Windows. CLI flags vary by release. Optional [Codex model and reasoning settings](docs/context-efficiency.md#optional-model-settings) express requests. Pricing still requires reported model evidence.
 - Live QA uses the optional [WASI Python runtime](https://pypi.org/project/wasi-python/) with a read-only project copy. It discovers `tests/test_*.py` with unittest. Host dependencies, external services and custom shell commands are unavailable. Skips and empty suites cannot certify a feature. Generated tests can still be incomplete or misleading.
 - Use one writer per workspace. Checkpoints detect changes in visible files. Keep normal backups or source control. The local tool assumes a trusted installation, local user and saved state. It cannot protect against a hostile process racing filesystem operations.
-- DevSquad stores workflow artifacts in `.devsquad/runs/<run-id>/` and benchmark reports in `.devsquad/evaluations/<evaluation-id>.json`. Workflow artifacts may contain proprietary source. Git ignores both directories. There is no remote integration or automatic merge.
+- DevSquad stores project metadata in `.devsquad/project.json`, workflow artifacts in `.devsquad/runs/<run-id>/` and benchmark reports in `.devsquad/evaluations/<evaluation-id>.json`. Metadata may identify private interfaces. Workflow artifacts may contain proprietary source. Git ignores local storage. There is no remote integration or automatic merge.
 
 ## Learn and contribute
 
