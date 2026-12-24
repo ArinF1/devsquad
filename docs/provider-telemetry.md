@@ -103,6 +103,8 @@ For 100 input tokens including 40 reads and 10 writes, plus 30 output tokens inc
 
 ## Configure limits
 
+DevSquad cannot read a subscription balance or enforce a stop at the boundary between included usage and purchased credits. Check the provider's usage and payment settings before a live run. A call cap counts local attempts, and a single attempt can involve multiple upstream requests. A provider refusal can stop the workflow. A later `resume` can repeat work and consume more usage.
+
 Pass a trusted TOML file with `--config`. All limits are optional and nonnegative. The example uses call and duration limits so it works with mocks.
 
 ```toml

@@ -139,6 +139,10 @@ Repeat the last three commands for each new proposal. To decline a batch, run `u
 
 ## Use live providers
 
+For an existing project, run DevSquad from this checkout and pass the project directory with `-w`. The optional `init` command creates local storage. It does not analyze the repository or start agents. Give `run` a concrete feature request with constraints and acceptance criteria. The Product Manager plans from that request. The Architect and subsequent roles also receive the filtered project snapshot.
+
+Start with a clean working tree on a separate project branch. Add `--review-changes` to inspect each batch and `--allow-edits` only if you intend to change existing source. Approval controls file writes. Provider calls can already have consumed usage before you see a diff.
+
 Choose a small, clean, secret-free workspace you are authorized to share. Install and authenticate your chosen CLI using its normal sign-in flow. The adapters reuse CLI authentication. Run `doctor` to check availability and required flags. It performs no inference and does not test authentication.
 
 Replace the workspace path with an existing directory. The diagnostic command is offline. Choose one of the three `run` commands to make live calls.
@@ -151,7 +155,7 @@ uv run --extra qa devsquad run "Build a task list module" --provider claude_code
 uv run --extra qa devsquad run "Build a task list module" --config examples/providers.toml -w $project
 ```
 
-Source creation is enabled by default. Add `--allow-edits` to permit replacing existing visible Python source files. DevSquad saves originals under the run's `backups/` directory. Review every diff before running generated code on your host.
+Source creation is enabled by default. DevSquad saves originals of replaced files under the run's `backups/` directory. QA cannot replace existing tests. Review every diff before running generated code on your host.
 
 ### Configuration
 

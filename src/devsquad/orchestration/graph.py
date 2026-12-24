@@ -236,7 +236,7 @@ class WorkflowRunner:
                 for limit in meters:
                     if limit.needs_usage and not check.structured_output:
                         raise BudgetStop(limit.scope, f"{name} usage", missing=True)
-                    elif (
+                    if (
                         limit.limits.max_cost_usd is not None
                         and name == ProviderName.CODEX
                         and not any(
