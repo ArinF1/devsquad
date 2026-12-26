@@ -5,7 +5,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
 
-from devsquad.config.settings import CodexOptions, Role
+from devsquad.config.settings import CodexOptions, ContextPolicy, Role
 
 from .base import Model
 from .usage import Usage
@@ -19,6 +19,7 @@ Component = Literal[
     "architecture",
     "repository",
     "internal_imports",
+    "snapshot_notice",
     "implementation",
     "revision",
     "editable",
@@ -63,10 +64,63 @@ class PromptSize(Model):
         return self
 
 
+class Reason(StrEnum):
+    IMPLEMENTATION = "implementation"
+    REVISION = "revision"
+    FEEDBACK = "feedback"
+    PATH = "ticket_path"
+    MODULE = "ticket_module"
+    DEPENDENCY = "dependency"
+    CALLER = "caller"
+    TEST = "affected_test"
+    TRANSITIVE = "indirect_caller"
+    PACKAGE = "package"
+    NAME = "related_name"
+    FALLBACK = "fallback"
+
+
+class Selection(Model):
+    policy: ContextPolicy
+    full_context_bytes: Count
+    required_files: Count
+    included: dict[Reason, Count]
+    omitted: dict[Reason, Count]
+
+    @model_validator(mode="after")
+    def check_required(self) -> Self:
+        required = {
+            Reason.IMPLEMENTATION,
+            Reason.REVISION,
+            Reason.FEEDBACK,
+            Reason.PATH,
+            Reason.MODULE,
+        }
+        if required.intersection(self.omitted) or self.required_files != sum(
+            self.included.get(reason, 0) for reason in required
+        ):
+            raise ValueError("Inconsistent required context")
+        return self
+
+
 class RequestProfile(Model):
     prompt: PromptSize
     construction_seconds: Seconds
     serialization_seconds: Seconds
+    selection: Selection | None = Field(default=None, exclude_if=lambda s: s is None)
+
+    @model_validator(mode="after")
+    def check_selection(self) -> Self:
+        if self.selection:
+            s = self.selection
+            if (
+                self.prompt.context_bytes
+                > min(s.policy.max_bytes, s.full_context_bytes)
+                or sum(s.included.values()) != self.prompt.repository_files
+                or s.required_files > self.prompt.repository_files
+                or bool(s.omitted) != ("snapshot_notice" in self.prompt.field_bytes)
+            ):
+                raise ValueError("Inconsistent context selection")
+        return self
 
 
 class AttemptTrace(Model):

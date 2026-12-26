@@ -23,10 +23,19 @@ class Feature(Model):
 ImportHint = Annotated[ImportMap | None, Field(exclude_if=lambda value: value is None)]
 
 
+class SnapshotNotice(Model):
+    omitted_files: int = Field(gt=0)
+    scope: str = "Selected by task and imports. Unseen files may exist. Never replace unseen files."
+
+
+Notice = Annotated[SnapshotNotice | None, Field(exclude_if=lambda value: value is None)]
+
+
 class DesignInput(Model):
     tickets: list[Ticket]
     repository: dict[str, str]
     internal_imports: ImportHint = None
+    snapshot_notice: Notice = None
 
 
 class Feedback(Model):
@@ -41,6 +50,7 @@ class BuildInput(Model):
     feedback: list[Feedback]
     editable: list[str]
     internal_imports: ImportHint = None
+    snapshot_notice: Notice = None
 
 
 class Inspection(Model):
@@ -50,6 +60,7 @@ class Inspection(Model):
     implementation: Implementation
     revision: str
     internal_imports: ImportHint = None
+    snapshot_notice: Notice = None
 
 
 product_manager = Agent(Role.PRODUCT, Feature, Backlog, ())

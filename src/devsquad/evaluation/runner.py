@@ -61,7 +61,7 @@ def _run_task(
         result.outcome = workflow_outcome(state)
         result.reason = (
             state.error
-            if result.outcome in (Outcome.BUDGET, Outcome.UNAVAILABLE)
+            if result.outcome in (Outcome.BUDGET, Outcome.UNAVAILABLE, Outcome.CONTEXT)
             else f"{state.status} at {state.step}"
         )
         return
@@ -144,6 +144,7 @@ def evaluate(
     duration = meter.elapsed
     return Evaluation(
         schema_version=3,
+        context_policy=settings.context_policy,
         budget=balance(meter.limits, totals(meter.calls), duration),
         duration_seconds=duration,
         provider=provider,

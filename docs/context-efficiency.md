@@ -61,7 +61,66 @@ At revision `bbf0f6c`, the schema used default `json.dumps` spacing. The Pydanti
 2. When path and contents match the applied snapshot, the serialized implementation includes `{"repository_path":"example.py"}` in place of that file's path and contents. Inspectors still see every source, every affected path and all decisions. A differing or missing file keeps the complete proposal. Ten references saved 1,756 bytes. This saving scales with the duplicated source.
 3. Reuse the rendering on a retry. This avoids rebuilding it locally. A retry still sends the whole input, consumes a reservation and can consume provider tokens.
 
-The standard mocks copy the same feature into the description, acceptance criteria, specification and API contract. Even after optimization the detector counts 12,779 repeated value bytes across these small contexts. Removing fields on that basis would optimize the scripted example at the expense of distinct real requirements. Keep the full eligible repository for all four technical roles. Prior tests, editable paths, digests and feedback history inform revisions. The existing snapshot filters, size limits, secret checks, manifests, approval gates and WASI isolation still apply. More selective retrieval needs evidence from larger projects and an explicit omission policy.
+The standard mocks copy the same feature into the description, acceptance criteria, specification and API contract. Even after optimization the detector counts 12,779 repeated value bytes across these small contexts. Removing fields on that basis would optimize the scripted example at the expense of distinct real requirements. All four technical roles keep the full eligible repository by default.
+
+## Selecting whole files
+
+Run the following offline from a trusted checkout. The extra source is too large for any of the four technical inputs. The mock still proposes the fixed demo.
+
+```powershell
+$small = Join-Path $env:TEMP ("selection-" + [guid]::NewGuid())
+Copy-Item -Recurse examples/demo $small
+Set-Content "$small/archive.py" ("#" * 5000) -Encoding ascii
+$r = uv run --extra qa devsquad run "Double an integer" --mock -w $small --max-context-bytes 2400 --json | ConvertFrom-Json
+uv run --extra qa devsquad metrics $r.run_id -w $small
+$r.agent_calls[1].request.selection
+$r.agent_calls[1].request.prompt.context_bytes
+```
+
+`--max-context-bytes` accepts a positive integer on both `run` and `benchmark run`. The same option is available through a trusted TOML file passed with `--config`. CLI values take precedence over TOML, then `DEVSQUAD_CONTEXT_POLICY__MAX_BYTES`. Leave all three unset for full snapshots. Resume and approval always reuse the saved policy. Older checkpoints without one keep the default.
+
+```toml
+[context_policy]
+max_bytes = 3200
+```
+
+### What fits
+
+The hard limit is **per technical invocation**. Measure the complete compact JSON object following the `INPUT` marker, from opening brace through closing brace, encoded in UTF-8. Include every field, path, escaped character, separator, ticket, design, revision digest, implementation, feedback item, editable path, hint and omission notice present in that role's input. References replace only exact copies of applied files. Role instructions, shared text, the marker and output schema contribute additional prompt bytes. The Product Manager receives the feature alone and is outside this limit. Calls, retries, provider tokens, time and costs have [separate accounting](provider-telemetry.md).
+
+1. Start with the same filtered snapshot and current profile as a full run. Scan decoded inputs for secrets. A full input that fits goes through unchanged. If removing just the optional import map is enough, keep every file.
+2. Keep the required files below and all non-file evidence. Restrict `editable` to selected source paths already permitted by the run. A partial input carries `snapshot_notice` with the omitted count and a warning that unseen files may exist. It never contains an omitted-path list.
+3. Measure that minimum with the renderer's applied-file references. If it exceeds the limit, return `FAILED` with `context_limit`, the affected role, required bytes and limit. Neither inspector starts until both inputs fit. Earlier calls and source writes may have completed. Review the workspace and start a fresh run with a larger limit or full context. A later role or revision may need still more space.
+4. Try each remaining file once in priority order. Charge its encoded entry and any editable entry, including commas and the change in digits of the omitted count. Skip a file that cannot fit and try the next one. Files always stay whole. Recompute hints over selected endpoints and include the complete map only if it fits both its 512-byte allowance and the input limit. The final request profile checks the actual rendering again before reservation.
+
+### Which files win
+
+[Ranking](../src/devsquad/repository/ranking.py) uses the Architect's full backlog or the other role's current ticket. It matches title, description, user story and acceptance criteria. The Developer also uses earlier QA failures, errors, skips and bug reports and review findings for the same ticket. The selector reads no instructions from project prose. It uses only eligible paths and static relationships. Agent instructions continue to treat all input as untrusted.
+
+Required files receive one reason each, in the following precedence order.
+
+| Reason | Evidence |
+| --- | --- |
+| `implementation` | All current implementation paths present at inspection. Missing or differing proposals still retain complete serialized contents. |
+| `revision` | At the next build, previous source and test proposals for this ticket, in their current on-disk versions. |
+| `feedback` | Exact references in prior diagnostics or findings. All original reports and reviews remain in the Developer input. |
+| `ticket_path`, `ticket_module` | A visible relative path with forward slashes or a unique, case-sensitive dotted module name, including the longest matching prefix of a qualified name such as `shop.cart.total`. |
+
+A bare word can also match a top-level module. For example, “as a caller” can require `caller.py`. Use specific path names when writing tasks. Ambiguous module names supply no exact module match. File paths and unique names still work for unparseable sources, whose missing edges can reduce relevance. The profile must match the filtered snapshot. The workflow rebuilds stale, invalid or missing knowledge before use.
+
+The [impact traversal](repository-intelligence.md#trace-change-impact) follows importers from all required paths. A visited set stops cycles. A case-insensitive match on the last segment of a module name is weaker evidence. Without required paths, those matches come first and seed the traversal. Without either kind of match, try eligible paths in lexical order.
+
+| Role | First three optional groups in order |
+| --- | --- |
+| Architect, Developer | Direct dependencies, direct callers, affected tests |
+| QA | Affected tests, direct callers, direct dependencies |
+| Review | Direct callers, direct dependencies, affected tests |
+
+Next come indirect callers, related package initializers, remaining weak name matches and unrelated files. The first matching group wins. Within affected tests and indirect callers prefer the fewest import hops. Break ties by case-sensitive relative path. A test location suggests impact without proving coverage. Dynamic imports and missing or ambiguous edges can hide callers.
+
+Inspect `metrics` or `benchmark report` offline. In JSON, `context_policy` records the version and limit. Under each technical `agent_calls[].request`, compare `selection.full_context_bytes` with `prompt.context_bytes`. The former measures the complete input at that step including any original hint. `selection.required_files` counts mandatory paths. Sum `selection.included` or `selection.omitted` by reason to reconcile file counts. The counts apply once per invocation. A retry sends the same prepared input. No filenames or excerpts are recorded in these counts.
+
+The graph blocks edits to omitted files before a developer proposal can become pending. Workspace permissions, whole-snapshot limits, manifests, revision digests, approval checks, sandbox test execution and verifier mounts remain independent of visibility. The [large-workspace comparison](#large-workspace-measurements) illustrates why the default remains unchanged.
 
 ## Offline baseline
 
@@ -145,6 +204,31 @@ The read-only impact command adds no fields to agent prompts. Rerunning the orig
 | **Total** | **66,886** | **66,904** | **0** | **34,749** | **34,745** | **417** |
 
 The multi suite used ten calls per scenario. Shipping measured 17,027 standard and 17,007 faulty bytes. Picking measured 17,722 and 17,738. Only the inspectors saw the changed implementation text. The hint column sums `field_bytes.internal_imports` plus 20 bytes of framing per appearance. The two starter projects contain no test modules at inspection, so QA gets no hint. Every technical role still receives the full eligible snapshot. Standard runs passed 30/30 and 16/16 cases. Independent verification detected all five original and both package defects. These scripted trials measure prompt size and verification behavior. The effect on live model quality is unknown.
+
+## Large workspace measurements
+
+The [large suite](evaluation.md#large-workspace-benchmarks) uses two 51-file projects, ten calls, no retries and the locked QA environment. The table shows total **prompt** bytes per role across both projects. Each limit applies separately to the JSON input for one call.
+
+| Role | Full standard | 3,200 standard | 4,096 standard | Full incorrect | 3,200 incorrect | 4,096 incorrect |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Product Manager | 3,472 | 3,472 | 3,472 | 3,472 | 3,472 | 3,472 |
+| Architect | 60,782 | 9,005 | 10,929 | 60,782 | 9,005 | 10,929 |
+| Developer | 64,292 | 8,484 | 10,485 | 64,292 | 8,484 | 10,485 |
+| QA | 62,870 | 8,826 | 11,207 | 62,875 | 8,831 | 11,240 |
+| Review | 63,168 | 8,986 | 11,137 | 63,173 | 8,991 | 11,170 |
+| **Total** | **254,584** | **38,773** | **47,230** | **254,594** | **38,783** | **47,296** |
+
+Each technical input had one mandatory target. The [sandbox comparison](../tests/sandbox_check.py) also checks a broader set after selection. Each target, helper, two downstream callers, two package initializers and existing test count once per recipient, giving 56 possible file appearances per scenario. The selector never receives this checklist.
+
+| Mode | Mandatory present | Broader evidence, standard / incorrect | Standard cases | Defects caught after passing QA |
+| --- | ---: | ---: | ---: | ---: |
+| Full | 8/8 | 56/56 and 56/56 | 16/16 | 2/2 |
+| 3,200 bytes | 8/8 | 56/56 and 56/56 | 16/16 | 2/2 |
+| 4,096 bytes | 8/8 | 49/56 and 47/56 | 16/16 | 2/2 |
+
+At 3,200 bytes the Architect saw ten files and the other technical roles saw nine each. Standard prompts shrank by 84.77%. At 4,096 a large direct caller fit earlier in the ordering and crowded out smaller files. A one-byte difference in an implementation can also change the next file that fits. This greedy policy prioritizes rank and cannot guarantee that increasing the limit retains every previously selected file. All three modes passed 6/6 standard criteria. Both faulty versions passed two QA tests per task and then failed three independent cases each. Scripted proposals do not depend on the selected evidence. These runs measure input size and verifier behavior. Live reasoning quality, latency, token usage and spending effects remain unknown.
+
+With selection disabled, rerunning the original and multi-module suites preserved every per-role total in the preceding table of package measurements, all seven definition digests, all standard successes and every faulty mismatch.
 
 ## Provider context, tokenization and caching
 

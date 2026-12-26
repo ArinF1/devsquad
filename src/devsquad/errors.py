@@ -26,3 +26,7 @@ class SandboxTimeout(SquadError):
 
 class WorkspaceError(SquadError):
     pass
+
+
+class ContextLimit(SquadError):
+    """Required role input cannot fit. No provider reservation was made."""

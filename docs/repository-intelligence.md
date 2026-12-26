@@ -1,6 +1,6 @@
 # Repository intelligence
 
-Before editing a package, find its callers and the tests that import it. A directory listing shows where code lives. A static import graph also shows which modules might be affected by a change. DevSquad computes that graph offline from the same filtered files the technical agents receive.
+Before editing a package, find its callers and the tests that import it. A directory listing shows where code lives. A static import graph also shows which modules might be affected by a change. DevSquad computes that graph offline from the entire filtered snapshot, even when agents receive a subset.
 
 ## Try it in a disposable project
 
@@ -144,7 +144,7 @@ The checksum detects accidental damage. Anyone with local write access could for
 
 ## Agent context and measurement
 
-The Product Manager receives the feature alone. Imports cannot establish product intent, and this role has no snapshot permission. Each technical role keeps its entire filtered snapshot. Only the optional `internal_imports` map is new. Keys are importers, values are sorted local targets. Both must correspond to current Python paths.
+The Product Manager receives the feature alone. Imports cannot establish product intent, and this role has no snapshot permission. Each technical role receives the entire filtered snapshot by default. [Opt-in selection](context-efficiency.md#selecting-whole-files) uses the current import graph to rank complete files. A separate optional `internal_imports` map describes relationships within each view. Keys are importers, values are sorted local targets. Both must correspond to Python paths in that view.
 
 | Role | Reason for the selection |
 | --- | --- |

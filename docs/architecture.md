@@ -10,7 +10,7 @@ Before entering the graph, the runner uses the same offline checks as `doctor`. 
 2. The Architect sees all ordered tickets and a filtered repository snapshot. Technical inputs can include role-specific internal import maps. One design covers the backlog.
 3. The Developer sees one ticket, the design, the current snapshot, editable paths and previous QA and review feedback for that ticket. The result is a list of complete file proposals with decisions.
 4. DevSquad checks the proposed source paths, saves the proposal and checks the write policy. If human review is enabled, a changed batch waits for approval before writing. A SHA-256 manifest records the expected contents of each visible file.
-5. QA and Review each receive a deep copy of the same inspection input, including a digest identifying the whole snapshot. They run in a thread pool with one or two workers. Their only outputs are data. The reviewer can return findings and a verdict. QA can propose new tests.
+5. QA and Review independently inspect the same implementation and whole-snapshot digest. Their files and import hints can differ by role. They run in a thread pool with one or two workers. Their only outputs are data. The reviewer can return findings and a verdict. QA can propose new tests.
 6. The runner executes the approved test command against that revision plus the proposed tests. It saves the report, test sources, review, implementation and digest together as an `Attempt`. The evaluation step checks for outside changes before publishing tests and choosing the next step.
 
 The reviewer sees previously saved tests. New tests from the concurrent QA call become visible on the next cycle. Each agent starts a fresh conversation. The developer never receives a provider's private reasoning or raw console transcript.
@@ -20,6 +20,10 @@ The reviewer sees previously saved tests. New tests from the concurrent QA call 
 [Repository intelligence](repository-intelligence.md) is a derived view of the workspace. The graph checks the per-file manifest before looking up that view. It uses the same in-memory files for the lookup and agent snapshot. The Architect and Developer can reuse one analysis. After an edit, inspection uses the new fingerprint, with separate hints for QA and Review over the same revision. A failed parse leaves the file in the snapshot. An unavailable parser stops the step without sending stale hints.
 
 The CLI and workflow both call `repository/storage.py` under the existing writer lock when rebuilding. The separate `project` command can check an atomically published artifact without acquiring a write lock. The graph never restores a manifest, ticket, budget or permission from project knowledge.
+
+The optional [selection policy](context-efficiency.md#selecting-whole-files) operates between that lookup and `Agent.run`. [prepare](../src/devsquad/agents/context.py) copies the technical input, selects complete files and filters editable paths and import hints. Both inspection views must fit before the graph submits either worker. The request profile checks the final rendering again before reservation. All retries share the same rendering.
+
+The developer's view limits which existing paths a proposal may target. The graph rejects an unseen existing source before checkpointing a proposal, including files owned by the run. The writer still checks the entire workspace, permissions, approvals and limits. QA receives a selected input when designing tests. The executor still mounts all eligible Python files plus proposed tests in WASI. A digest or approval ID therefore still covers changes to omitted files.
 
 The read-only [impact command](repository-intelligence.md#trace-change-impact) uses the current profile or analyzes a fresh snapshot in memory. For a pending run it reads the checkpoint, checks its manifest and write policy, then overlays the edits in memory. It computes a separate import graph for that version. It makes no decision, reserves no calls and adds nothing to agent inputs or checkpoints. Always review the diff before approving the exact proposal ID.
 
@@ -52,7 +56,7 @@ The two waiting states represent `AWAITING_APPROVAL` at different write steps. A
 
 ## Checkpoints and recovery
 
-`state.json` is authoritative. It stores the request, provider choices, workflow, ordered tickets, ticket index, revision counter, next step, manifest, owned paths, previous attempts, events and any current error. Separate artifacts expose the latest outputs for inspection. Files use temporary writes and atomic replacement. A workspace lock prevents simultaneous DevSquad writers.
+`state.json` is authoritative. It stores the request, provider choices, workflow, optional context policy, ordered tickets, ticket index, revision counter, next step, manifest, owned paths, previous attempts, events and any current error. Resume uses the stored policy version and limit. An absent policy retains full snapshots even if the current environment enables selection. Separate artifacts expose the latest outputs for inspection. Files use temporary writes and atomic replacement. A workspace lock prevents simultaneous DevSquad writers.
 
 Proposals are checkpointed before applying them. On recovery an already-written file is accepted only if it matches the proposal exactly. Other snapshot drift stops the run. The whole batch is not one filesystem transaction. A crash may leave some files written, and an interrupted provider call may need to run again. Restore the expected working tree or start a fresh run after manually reconciling changes. Completed, rejected and revision-exhausted runs remain terminal. Pending decisions require `approve` or `reject`.
 

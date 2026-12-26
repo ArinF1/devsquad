@@ -127,9 +127,42 @@ def ready(rows):
 }
 
 
+LARGE_SCRIPTS = {
+    "renewal": Script(
+        """from .policy import deadline
+
+
+def active(end, today, grace=0):
+    return today <= deadline(end, grace)
+""",
+        "self.assertTrue(subject.active(20, 21, 3))",
+        "today <=",
+        "today <",
+    ),
+    "recipients": Script(
+        """from .keys import identity
+
+
+def unique(names):
+    seen = set()
+    result = []
+    for name in names:
+        key = identity(name)
+        if key and key not in seen:
+            result.append(name.strip())
+            seen.add(key)
+    return result
+""",
+        "self.assertEqual(subject.unique([' Ann ', 'ANN']), ['Ann'])",
+        "key = identity(name)",
+        "key = name.strip().lower()",
+    ),
+}
+
+
 class BenchmarkMock(Mock):
     def __init__(self, task_id: str, module: str, feature: str, incorrect: bool):
-        self.script = (SCRIPTS | MULTI_SCRIPTS)[task_id]
+        self.script = (SCRIPTS | MULTI_SCRIPTS | LARGE_SCRIPTS)[task_id]
         self.module = module
         self.feature = feature
         self.incorrect = incorrect

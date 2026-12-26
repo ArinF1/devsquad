@@ -40,7 +40,7 @@ The initial suite has 15 criteria and 30 cases. Each task allows one revision pe
 
 ## Multi-module benchmarks
 
-`benchmark list` and `benchmark run` default to the five original tasks. Use `--suite multi` to select the two [package fixtures](../src/devsquad/evaluation/multi_module.py) together. A single ID selects a task from either suite. Each suite run shares one evaluation budget.
+`benchmark list` and `benchmark run` default to the five original tasks. Use `--suite multi` to select the two [package fixtures](../src/devsquad/evaluation/multi_module.py) together. A single ID selects a task from any suite. Each suite run shares one evaluation budget.
 
 ```powershell
 uv run --extra qa devsquad benchmark list --suite multi
@@ -57,6 +57,29 @@ The third command exits with 1. Check for `incorrect` and specific mismatches. A
 | `picking` | 8/8 | 5/8 | A one-item order hides a sort in the picking module. The stock arithmetic stays correct. The caller changes the order of ready items, which also changes the dispatch manifest. |
 
 Both scenarios completed each workflow with a passing smoke test. The standard implementations met 6/6 criteria. The faulty ones met 2/6. Checking individual modules as well as an unchanged caller helps localize a regression. The [prompt measurements](context-efficiency.md#package-fixture-measurements) keep the two suites separate.
+
+## Large workspace benchmarks
+
+The [large suite](../src/devsquad/evaluation/large_workspace.py) exercises file selection on two separate workspaces. Each has a nested package, a helper, two downstream callers, a test three imports away, two competing callers in a cycle, one malformed file and an archive of unrelated tables. The same 51 starter files enter both modes. Keep the environment free of context overrides when collecting the full baseline.
+
+```powershell
+uv run --extra qa devsquad benchmark list --suite large
+$full = uv run --extra qa devsquad benchmark run --mock --suite large --json | ConvertFrom-Json
+$limited = uv run --extra qa devsquad benchmark run --mock --suite large --max-context-bytes 3200 --json | ConvertFrom-Json
+uv run --extra qa devsquad benchmark compare $full.id $limited.id
+$limited.results[0].metrics.agent_calls[2].request.selection
+uv run --extra qa devsquad benchmark run --mock --suite large --scenario incorrect
+uv run --extra qa devsquad benchmark run --mock --suite large --max-context-bytes 3200 --scenario incorrect
+```
+
+Expect exit 1 for both faulty runs. Compare the same scenario and task definitions. Repeat with 4096 to see how competing files change [evidence coverage and prompt sizes](context-efficiency.md#large-workspace-measurements).
+
+| Version 1 fixture | Standard | Faulty | Regression after green QA |
+| --- | ---: | ---: | --- |
+| `renewal` | 8/8 | 5/8 | An exclusive comparison revokes access on the final allowed day. The existing expiry test and the smoke test inside the grace period miss the boundary. |
+| `recipients` | 8/8 | 5/8 | Lowercasing instead of Unicode case folding keeps duplicate international names. Empty and ASCII-only examples pass. |
+
+Both tasks check the changed module and an unchanged caller two imports away. In both scenarios each QA run discovers one prior test and one proposed smoke test. Inspect `results[].metrics.inspections` alongside `results[].checks`. The real sandbox tests separately observe which files were visible at dispatch. The scripts use fixed proposals, so the results cannot establish whether a live agent would solve these tasks with a given subset.
 
 ## How independent checks work
 
@@ -84,7 +107,7 @@ Agents receive the feature and ordinary role inputs. The verifier runs **after**
 
 For example, the standalone postage checks mount only `delivery/__init__.py` and `delivery/fees.py`. Checkout checks also mount `store/__init__.py` and `store/checkout.py`. Generated tests, undeclared helper files, scoring logic and expected answers stay out. A missing required file yields `missing_module` without launching that case. Generated QA separately sees the eligible Python snapshot and its proposed tests.
 
-Fixtures use regular packages rooted in the disposable workspace. Dotted module names map to relative Python paths. Every parent package needs an explicit initializer. The starter file set must exactly match the union of the declared modules and initializers. Keep all required dependencies in the contract, including indirect imports. Path permissions, secret checks and workspace limits apply. The framework cannot infer undeclared runtime dependencies.
+Fixtures use regular packages rooted in the disposable workspace. Dotted module names map to relative Python paths. Every parent package needs an explicit initializer. The `fixture` mapping must exactly match the union of the declared modules and initializers. A separate `background` mapping can supply additional Python sources and existing tests for the workspace. Its contents enter the definition digest and QA environment and stay outside independent guest mounts. Keep all required dependencies in the contract, including indirect imports. Path permissions, secret checks and workspace limits apply to the combined project. The framework cannot infer undeclared runtime dependencies.
 
 ## Interpret the results
 
@@ -99,6 +122,7 @@ A task receives one success only when the workflow completes and every expected 
 | `timeout` | Provider, QA or verification deadline reached without recovery |
 | `budget_exhausted` | A workflow or evaluation limit stopped work, including tasks denied before setup |
 | `measurement_unavailable` | A limit required unavailable telemetry or pricing |
+| `context_limit` | A technical role's mandatory input exceeded the saved byte limit before dispatch. The summary includes this outcome key only when observed. |
 | `human_intervention` | Revision budget exhausted or a human decision stopped the workflow |
 | `skipped` | Interrupted task or remaining work after interruption |
 
@@ -149,7 +173,7 @@ Version 3 adds [context measurements](context-efficiency.md) to each workflow's 
 
 Each evaluation writes `.devsquad/evaluations/<evaluation-id>.json` atomically. This Git-ignored report contains UTC timestamps, provider, simulation flag, scenario, task versions and definition digests, workflow and case limits, target source digests when verified, raw measurements, case outcomes and summary. The source revision identifies the DevSquad checkout when available. A `-dirty` suffix flags uncommitted changes to the package or dependency files. Disposable workflow directories are removed. Their run IDs are for correlation within the report. Use `benchmark report` to inspect them.
 
-The definition digest includes fixture contents and per-criterion modules and dependencies. Unused extension fields are omitted to preserve the original five digests. The source digest covers all available declared final files, including dependencies and initializers. The existing report and checkpoint formats are unchanged.
+The definition digest includes fixture contents and per-criterion modules and dependencies. Unused extension fields are omitted to preserve all seven control digests. The source digest covers all available declared final files, including dependencies and initializers. Selection records an optional versioned `context_policy` separately from the benchmark definition. The report reader checks agreement between evaluation, workflow and technical request policies. Historical reports remain readable without inventing selection evidence.
 
 Compare matching task IDs with the same definition digest, source revision, runtime and settings. The comparison shows missing tasks and changed definitions. Read both success rates and durations. A fast provider failure is still a failure. Compare repeated trials before drawing conclusions about reliability. Treat simulation and live runs as separate populations.
 

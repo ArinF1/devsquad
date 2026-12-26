@@ -9,15 +9,21 @@ from langgraph.graph import START, StateGraph
 from langsmith import tracing_context
 
 from devsquad.agents import team
+from devsquad.agents.context import prepare
 from devsquad.budgets import BudgetStop, Meter, Recorder
 from devsquad.config.settings import ProviderName, Role, Settings
-from devsquad.errors import ProviderError, ProviderTimeout, SquadError, WorkspaceError
+from devsquad.errors import (
+    ContextLimit,
+    ProviderError,
+    ProviderTimeout,
+    SquadError,
+    WorkspaceError,
+)
 from devsquad.models.implementation import FileChange
 from devsquad.models.telemetry import CallResult, Telemetry
 from devsquad.providers.base import Provider
 from devsquad.providers.diagnostics import check_providers, provider
 from devsquad.providers.process import CLIProvider
-from devsquad.repository.context import import_map
 from devsquad.repository.models import Profile
 from devsquad.repository.storage import knowledge
 from devsquad.tools.testing import execute
@@ -76,6 +82,7 @@ class WorkflowRunner:
                 pricing=settings.pricing,
                 request=request,
                 workflow=settings.workflow,
+                context_policy=settings.context_policy,
                 providers=settings.providers(override),
                 allow_edits=allow_edits,
                 review_changes=review_changes,
@@ -269,6 +276,8 @@ class WorkflowRunner:
             state.status = Status.FAILED
             if isinstance(exc, BudgetStop):
                 state.failure = exc.kind
+            elif isinstance(exc, ContextLimit):
+                state.failure = "context_limit"
             elif isinstance(exc, ProviderTimeout):
                 state.failure = "timeout"
             elif isinstance(exc, ProviderError):
@@ -348,56 +357,65 @@ class WorkflowRunner:
                 s.tickets = backlog.tickets
                 s.step = Step.ARCHITECT
             case Step.ARCHITECT:
+                design, selection = prepare(
+                    team.DesignInput(tickets=s.tickets, repository=repo),
+                    current_profile(),
+                    Role.ARCHITECT,
+                    s.context_policy,
+                )
                 s.architecture = team.architect.run(
-                    team.DesignInput(
-                        tickets=s.tickets,
-                        repository=repo,
-                        internal_imports=import_map(
-                            current_profile(), repo, Role.ARCHITECT
-                        ),
-                    ),
+                    design,
                     clients[Role.ARCHITECT],
                     retries,
                     recorder=recorder,
+                    selection=selection,
                 )
                 s.step = Step.BUILD
             case Step.BUILD:
                 assert s.architecture
                 s.current.status = "IN_PROGRESS"
-                build = team.BuildInput(
-                    ticket=s.current,
-                    architecture=s.architecture,
-                    repository=repo,
-                    internal_imports=import_map(
-                        current_profile(),
-                        repo,
-                        Role.DEVELOPER,
-                        task=" ".join(
-                            [
-                                s.current.title,
-                                s.current.description,
-                                s.current.user_story,
-                                *s.current.acceptance_criteria,
-                            ]
-                        ),
+                attempts = [a for a in s.attempts if a.ticket == s.current.id]
+                build, selection = prepare(
+                    team.BuildInput(
+                        ticket=s.current,
+                        architecture=s.architecture,
+                        repository=repo,
+                        editable=[
+                            p
+                            for p in repo
+                            if p.endswith(".py")
+                            and not is_test(p)
+                            and (s.allow_edits or p in s.owned)
+                        ],
+                        feedback=[
+                            team.Feedback(report=a.report, review=a.review)
+                            for a in attempts
+                        ],
                     ),
-                    editable=[
-                        p
-                        for p in repo
-                        if p.endswith(".py")
-                        and not is_test(p)
-                        and (s.allow_edits or p in s.owned)
-                    ],
-                    feedback=[
-                        team.Feedback(report=a.report, review=a.review)
-                        for a in s.attempts
-                        if a.ticket == s.current.id
-                    ],
+                    current_profile(),
+                    Role.DEVELOPER,
+                    s.context_policy,
+                    previous={
+                        f.path
+                        for a in attempts
+                        for f in a.implementation.files + a.plan.files
+                    },
                 )
                 s.implementation = team.developer.run(
-                    build, clients[Role.DEVELOPER], retries, recorder=recorder
+                    build,
+                    clients[Role.DEVELOPER],
+                    retries,
+                    recorder=recorder,
+                    selection=selection,
                 )
                 self.workspace.validate(s.implementation.files, False)
+                if any(
+                    f.path in repo and f.path not in build.repository
+                    for f in s.implementation.files
+                ):
+                    raise WorkspaceError(
+                        "Cannot edit an omitted file. Start a new run with more context."
+                    )
                 s.step = Step.WRITE
             case Step.WRITE:
                 assert s.implementation
@@ -437,29 +455,30 @@ class WorkflowRunner:
             implementation=s.implementation,
             revision=digest(repo),
         )
-        changed = {f.path for f in s.implementation.files}
-
-        def inspection(role: Role) -> team.Inspection:
-            data = context.model_copy()
-            data.internal_imports = import_map(profile, repo, role, changed=changed)
-            return data
+        # Check both inputs before either inspector can spend a provider call.
+        qa_input, qa_selection = prepare(context, profile, Role.QA, s.context_policy)
+        review_input, review_selection = prepare(
+            context, profile, Role.REVIEW, s.context_policy
+        )
 
         with ThreadPoolExecutor(
             max_workers=2 if s.workflow.parallel_reviews else 1
         ) as pool:
             qa = pool.submit(
                 team.qa.run,
-                inspection(Role.QA),
+                qa_input,
                 clients[Role.QA],
                 s.workflow.retries,
                 recorder=recorder,
+                selection=qa_selection,
             )
             review = pool.submit(
                 team.reviewer.run,
-                inspection(Role.REVIEW),
+                review_input,
                 clients[Role.REVIEW],
                 s.workflow.retries,
                 recorder=recorder,
+                selection=review_selection,
             )
             plan = qa.result()
             verdict = review.result()

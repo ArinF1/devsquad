@@ -10,7 +10,7 @@ from pydantic import Field
 
 from devsquad.accounting import Totals, totals
 from devsquad.budgets import Balance
-from devsquad.config.settings import ProviderName, Workflow
+from devsquad.config.settings import ContextPolicy, ProviderName, Workflow
 from devsquad.models.base import Model
 from devsquad.models.telemetry import Seconds
 from devsquad.orchestration.state import Run, Status
@@ -31,6 +31,7 @@ class Outcome(StrEnum):
     HUMAN = "human_intervention"
     BUDGET = "budget_exhausted"
     UNAVAILABLE = "measurement_unavailable"
+    CONTEXT = "context_limit"
 
 
 class Result(Model):
@@ -119,6 +120,9 @@ def summarize(
     results: list[Result], *, version: int = 3, duration_seconds: float | None = None
 ) -> Summary:
     counts = {o: sum(r.outcome == o for r in results) for o in Outcome}
+    # Keep historical summary dictionaries byte-compatible when this stop is absent.
+    if not counts[Outcome.CONTEXT]:
+        del counts[Outcome.CONTEXT]
     if version == 1:
         del counts[Outcome.BUDGET], counts[Outcome.UNAVAILABLE]
     attempted = len(results) - counts[Outcome.SKIPPED]
@@ -185,6 +189,9 @@ def summarize(
 
 class Evaluation(Model):
     schema_version: Literal[1, 2, 3] = 1
+    context_policy: ContextPolicy | None = Field(
+        default=None, exclude_if=lambda p: p is None
+    )
     budget: Balance | None = None
     duration_seconds: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     id: str = Field(default_factory=lambda: uuid4().hex, pattern=r"^[a-f0-9]{32}$")

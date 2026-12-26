@@ -7,6 +7,7 @@ from pydantic import Field
 from devsquad.config.settings import (
     Budget,
     CodexOptions,
+    ContextPolicy,
     Price,
     ProviderName,
     Role,
@@ -57,6 +58,9 @@ class Run(Model):
     )
     request: Text
     workflow: Workflow
+    context_policy: ContextPolicy | None = Field(
+        default=None, exclude_if=lambda p: p is None
+    )
     codex: CodexOptions = Field(default_factory=CodexOptions)
     budget: Budget = Field(default_factory=Budget)
     pricing: list[Price] = Field(default_factory=list)
@@ -82,6 +86,7 @@ class Run(Model):
             "timeout",
             "budget_exhausted",
             "measurement_unavailable",
+            "context_limit",
         ]
         | None
     ) = None

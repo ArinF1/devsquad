@@ -109,6 +109,15 @@ class EvaluationStore:
         for result in report.results:
             if report.schema_version >= 2 and result.metrics:
                 _check_usage(result.metrics, report.schema_version)
+                if result.metrics.context_policy != report.context_policy:
+                    raise WorkspaceError("Inconsistent evaluation context policy")
+                for call in result.metrics.agent_calls or []:
+                    selection = call.request.selection if call.request else None
+                    expected = (
+                        None if call.role == Role.PRODUCT else report.context_policy
+                    )
+                    if (selection.policy if selection else None) != expected:
+                        raise WorkspaceError("Inconsistent request context policy")
             if result.outcome not in (Outcome.SUCCESS, Outcome.INCORRECT):
                 continue
             if score(result) != (result.outcome, result.criteria_met):

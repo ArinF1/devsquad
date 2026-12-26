@@ -19,6 +19,7 @@ from devsquad.models.telemetry import (
     AttemptTrace,
     CallResult,
     RequestProfile,
+    Selection,
 )
 from devsquad.models.usage import ProviderResponse, Usage
 from devsquad.providers.base import Provider, Request
@@ -47,6 +48,8 @@ class Agent[Input: Model, Output: Model]:
         retries: int,
         calls: list[AgentCall] | None = None,
         recorder: Recorder | None = None,
+        *,
+        selection: Selection | None = None,
     ) -> Output:
         started = perf_counter()
         if recorder is None:
@@ -68,6 +71,7 @@ class Agent[Input: Model, Output: Model]:
         construction = _elapsed(building)
         serializing = perf_counter_ns()
         profile = RequestProfile(
+            selection=selection,
             prompt=request.rendered.size,
             construction_seconds=construction,
             serialization_seconds=_elapsed(serializing),

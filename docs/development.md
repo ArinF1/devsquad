@@ -14,9 +14,15 @@ uv run --extra qa devsquad benchmark run --mock
 uv run --extra qa devsquad benchmark run --mock --scenario incorrect
 uv run --extra qa devsquad benchmark run --mock --suite multi
 uv run --extra qa devsquad benchmark run --mock --suite multi --scenario incorrect
+uv run --extra qa devsquad benchmark run --mock --suite large
+uv run --extra qa devsquad benchmark run --mock --suite large --scenario incorrect
+uv run --extra qa devsquad benchmark run --mock --suite large --max-context-bytes 3200
+uv run --extra qa devsquad benchmark run --mock --suite large --max-context-bytes 3200 --scenario incorrect
+uv run --extra qa devsquad benchmark run --mock --suite large --max-context-bytes 4096
+uv run --extra qa devsquad benchmark run --mock --suite large --max-context-bytes 4096 --scenario incorrect
 ```
 
-Both `--scenario incorrect` commands should exit with code 1 and classify every task as `incorrect` (five original and two multi-module). Check for mismatches after passing QA. All other checks should exit with 0.
+Each `--scenario incorrect` command should exit with code 1 and classify every selected task as `incorrect` (five original, two multi-module or two large). Check for actual mismatches after passing QA. All other checks should exit with 0. Check `$LASTEXITCODE` after each command. For large workspaces compare full and selected modes on matching definitions, scenarios, source digests and case outcomes.
 
 The default suite (`uv run pytest -v`) uses deterministic mock providers, scripted guest responses and local subprocesses. It needs no authenticated AI tools. The separate sandbox checks exercise mixed unittest outcomes, a correction after real QA feedback, both benchmark scenarios and a candidate attempting to forge a passing verdict. Run both suites together with the command below.
 
@@ -85,6 +91,18 @@ $e.results | ForEach-Object { "$($_.benchmark) $($_.metrics.context.total.prompt
 
 For intentional growth, document the required behavior, inspect the affected fields, rerun both real WASI scenarios and update only the affected bounds in `test_standard_request_bounds` and the baseline tables. Pydantic schema generation and prompt text can change the measurements. Use the same lockfile and task versions for comparisons.
 
+## Trace file selection
+
+1. Run the [small offline example](context-efficiency.md#selecting-whole-files). Read `tests/unit/test_selection.py` first. Count the escaped bytes for a file and its editable path. Predict what happens when the omission count drops from 10 to 9.
+2. Read `repository/ranking.py` alongside `repository/impact.py`. Identify the required paths and follow callers through a cycle. Then inspect `agents/context.py` and `prompts/render.py` to see why selecting a complete applied file can also keep a short implementation reference.
+3. Follow `prepare` through `orchestration/graph.py`, `agents/base.py` and `models/telemetry.py`. Verify that a blocked inspector cannot leave its peer running. See `tests/integration/test_selection_workflow.py` for retries across a restart, protected edits and revision feedback.
+4. Compare [large workspace results](evaluation.md#large-workspace-benchmarks). Trace `evaluation/large_workspace.py` through `evaluation/benchmarks.py`, `runner.py` and `verification.py`. Read `tests/sandbox_check.py` to distinguish evidence seen by agents from files used for QA and final grading.
+
+```powershell
+uv run --extra qa pytest -v tests/unit/test_selection.py tests/unit/test_large_workspace.py tests/integration/test_selection_workflow.py
+uv run --extra qa pytest -v tests/sandbox_check.py -k "large_workspaces or omitted"
+```
+
 ## Check provider selection and approvals
 
 Run `uv run devsquad doctor --provider mock --json` for a deterministic check that needs no external provider. To check a live configuration without sending prompts, use `uv run --extra qa devsquad doctor --config examples/providers.toml --json`. The latter requires both provider CLIs and WASI to exit successfully. In PowerShell, check `$LASTEXITCODE` immediately after either command.
@@ -99,6 +117,7 @@ Follow the [approval walkthrough](../README.md#review-file-changes-before-writin
 | Authentication failed | Sign in with the vendor CLI outside DevSquad. Doctor checks capabilities only. |
 | Invalid structured output | Inspect the role prompt and Pydantic schema. The program discards raw provider output to avoid retaining sensitive details. |
 | Budget exhausted | Inspect `metrics` or `benchmark report`. A resume cannot replenish spent calls. |
+| Context limit | Read the role and minimum input size in `context_error`. Review any earlier writes before starting a new run with more bytes. |
 | Measurement unavailable | Check structured output in `doctor --json`, usage completeness and any pricing expiry. Mock calls do not report tokens or cost. |
 | Workspace changed | Compare the files with the saved manifest and backups. Preserve manual changes. Start a new run if the original snapshot cannot be restored safely. |
 | QA unavailable | Set `$run` and `$project` to the trusted run ID and workspace path. Run `uv run --extra qa devsquad resume $run -w $project`. |

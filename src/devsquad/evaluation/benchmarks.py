@@ -7,7 +7,7 @@ from pydantic import Field, JsonValue, model_validator
 
 from devsquad.config.settings import Workflow
 from devsquad.models.base import Model, Text
-from devsquad.tools.workspace import check_limits, check_python, check_text
+from devsquad.tools.workspace import check_limits, check_python, check_text, is_test
 
 Identifier = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,47}$")]
 ModuleName = Annotated[
@@ -49,6 +49,10 @@ class Benchmark(Model):
     fixture: dict[str, str] | None = Field(
         default=None, min_length=2, max_length=300, exclude_if=lambda v: v is None
     )
+    # Additional visible workspace files are never verification dependencies.
+    background: dict[str, str] = Field(
+        default_factory=dict, max_length=300, exclude_if=lambda v: not v
+    )
     criteria: list[Criterion] = Field(min_length=1, max_length=10)
     workflow: Workflow = Field(
         default_factory=lambda: Workflow(
@@ -64,7 +68,7 @@ class Benchmark(Model):
     @property
     def starters(self) -> dict[str, str]:
         if self.fixture is not None:
-            return self.fixture
+            return self.fixture | self.background
         return {self.filename: self.initial_source} if self.initial_source else {}
 
     def required(self, group: Criterion) -> set[str]:
@@ -108,7 +112,18 @@ class Benchmark(Model):
             )
         if any(path[:-3] + "/__init__.py" in targets for path in targets):
             raise ValueError("Ambiguous module and package")
-        check_sources(self.starters or {self.filename: ""})
+        check_sources(self.fixture or {self.filename: self.initial_source})
+        if self.background:
+            if not self.fixture or targets.intersection(self.background):
+                raise ValueError("Background requires a separate package fixture")
+            check_limits(self.starters)
+            for path, content in self.background.items():
+                check_python(path, content, qa=is_test(path))
+            names = {path.lower() for path in self.starters}
+            if len(names) != len(self.starters) or any(
+                path[:-3] + "/__init__.py" in names for path in names
+            ):
+                raise ValueError("Conflicting workspace files")
         if len({c.description for c in self.criteria}) != len(self.criteria):
             raise ValueError("Duplicate criterion")
         return self

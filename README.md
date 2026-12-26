@@ -78,6 +78,18 @@ $e.summary.efficiency.context.by_agent.qa_engineer.prompt
 $e.results[0].metrics.agent_calls[0].traces
 ```
 
+### Select files within a byte limit
+
+Technical roles receive the full eligible snapshot by default. Pass `--max-context-bytes` to `run` or `benchmark run` to select whole files using tickets, feedback and static imports. The limit covers each technical role's complete JSON input, including the omission notice. Role instructions and the output schema add prompt bytes. The Product Manager receives only the feature. Provider token and spending limits are separate.
+
+```powershell
+uv run --extra qa devsquad benchmark list --suite large
+$selected = uv run --extra qa devsquad benchmark run --mock --suite large --max-context-bytes 3200 --json | ConvertFrom-Json
+uv run --extra qa devsquad benchmark report $selected.id
+```
+
+Each starter workspace has 51 files. In this example the technical roles received 9 or 10 files each, including the implementation target, helper, callers and existing test. See [selection rules and measurements](docs/context-efficiency.md#selecting-whole-files) before choosing a limit. A different limit can change which callers fit. Omitted files stay protected even with `--allow-edits`.
+
 ## Limit and measure a run
 
 [Provider telemetry](docs/provider-telemetry.md) tracks each attempt, including retries, rejected responses and failed work. Try the following in a fresh copy. The demo needs five calls. The four-call limit stops it during inspection with exit code 1 and stays exhausted on resume.
@@ -219,6 +231,7 @@ Only resume trusted local runs. They reuse their stored providers and edit permi
 | --- | --- | --- |
 | `COMPLETED` | 0 | Review the generated files and reports. |
 | `FAILED` with `budget_exhausted` or `measurement_unavailable` | 1 | Inspect metrics and saved limits. Resume retains consumption. |
+| `FAILED` with `context_limit` | 1 | Review any earlier writes. Start a new run with more input bytes or disable selection. Resume keeps the same policy. |
 | `FAILED` or `INTERRUPTED` | 1 | Resolve the cause and resume the saved run. |
 | `HUMAN_REVIEW_REQUIRED` | 2 | The revision budget is exhausted. Inspect the final attempt. |
 | `AWAITING_APPROVAL` | 3 | Inspect the diff, then approve or reject the batch. |
@@ -237,6 +250,6 @@ A successful `reject` command exits with 0 and marks the run `REJECTED`. Resumin
 
 Read the [architecture walkthrough](docs/architecture.md) and [development guide](docs/development.md). For a contribution, reproduce the issue with a deterministic test, implement the smallest change that solves it, run pytest, Ruff and mypy, and include the results in your pull request.
 
-**Roadmap** includes broader opt-in provider validation, repeated benchmark trials, stronger test evidence and larger repository context selection. MCP access, Jira and GitHub integrations are future work.
+**Roadmap** includes broader opt-in provider validation, repeated benchmark trials and stronger test evidence. MCP access, Jira and GitHub integrations are future work.
 
 [MIT license](LICENSE)

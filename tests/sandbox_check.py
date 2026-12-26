@@ -162,3 +162,115 @@ def postage(*args):
     results = verify(task, files)
     # The helper sees only delivery. Checkout guests also have store, tripping the probe.
     assert [c.outcome for c in results] == ["mismatch"] * 3 + ["guest_error"] * 5
+
+
+def test_large_workspaces_preserve_evidence_and_detect_regressions(monkeypatch):
+    from devsquad.config.settings import ContextPolicy, Role, Settings
+    from devsquad.evaluation.large_workspace import LARGE_WORKSPACE
+    from devsquad.evaluation.runner import evaluate
+    from devsquad.evaluation.scoring import Outcome, compare
+    from devsquad.providers.benchmark_mock import BenchmarkMock
+
+    generate = BenchmarkMock.generate
+    tasks = list(LARGE_WORKSPACE.values())
+    observations = {}
+
+    def observe(self, request):
+        task = next(t for t in tasks if t.module == self.module)
+        prompt = request.render()
+        assert all(g.description not in prompt for g in task.criteria)
+        assert "Straße" not in prompt and "STRASSE" not in prompt
+        if request.role != Role.PRODUCT:
+            paths = set(request.context.repository)
+            # Observe after selection. Never pass grading dependencies to the selector.
+            evidence = task.targets | {"tests/test_existing.py"}
+            assert len(evidence) == 7
+            observations[task.id, request.role] = (len(paths), len(evidence & paths))
+        return generate(self, request)
+
+    monkeypatch.setattr(BenchmarkMock, "generate", observe)
+    for scenario in ("standard", "incorrect"):
+        observations.clear()
+        full = evaluate(tasks, scenario=scenario)
+        assert len(observations) == 8 and set(observations.values()) == {(51, 7)}
+        observations.clear()
+        selected = evaluate(
+            tasks,
+            scenario=scenario,
+            settings=Settings(context_policy=ContextPolicy(max_bytes=3200)),
+        )
+        assert len(observations) == 8 and set(observations.values()) == {
+            (9, 7),
+            (10, 7),
+        }
+        # A larger limit can fit a competing direct caller before downstream files.
+        observations.clear()
+        larger = evaluate(
+            tasks,
+            scenario=scenario,
+            settings=Settings(context_policy=ContextPolicy(max_bytes=4096)),
+        )
+        assert len(observations) == 8
+        assert sum(count for _, count in observations.values()) == (
+            49 if scenario == "standard" else 47
+        )
+        assert [r.checks for r in larger.results] == [r.checks for r in full.results]
+        assert all(
+            row.same_definition and row.byte_change < 0
+            for row in compare(full, selected)
+        )
+        for before, after in zip(full.results, selected.results, strict=True):
+            assert before.source_digest == after.source_digest
+            assert before.checks == after.checks and len(after.checks) == 8
+            for result in (before, after):
+                assert result.metrics.inspections[0].passed == 2
+                assert result.metrics.qa_failure_rate == 0
+                if scenario == "standard":
+                    assert (
+                        result.outcome == Outcome.SUCCESS and result.criteria_met == 3
+                    )
+                else:
+                    assert result.outcome == Outcome.INCORRECT
+                    assert [
+                        i
+                        for i, c in enumerate(result.checks, 1)
+                        if c.outcome == "mismatch"
+                    ] == ([2, 5, 7] if result.benchmark == "renewal" else [4, 5, 7])
+            for call in after.metrics.agent_calls:
+                if call.role != Role.PRODUCT:
+                    assert call.request.prompt.context_bytes <= 3200
+                    assert call.request.selection.required_files == 1
+                    assert (
+                        call.request.selection.full_context_bytes
+                        == before.metrics.context.by_agent[
+                            call.role
+                        ].prompt.context_bytes
+                    )
+
+
+def test_wasi_runs_tests_omitted_from_both_inspectors(tmp_path):
+    from devsquad.config.settings import ContextPolicy, Role, Settings
+    from devsquad.orchestration.graph import WorkflowRunner
+    from devsquad.orchestration.state import Status
+    from devsquad.providers.mock import Mock
+
+    (tmp_path / "tests").mkdir()
+    existing = "tests/test_existing.py"
+    (tmp_path / existing).write_text(
+        "import unittest\nfrom squad_demo import double\n"
+        "class Existing(unittest.TestCase):\n"
+        "    def test_existing(self): self.assertEqual(double(30),60)\n#" + "x" * 5000
+    )
+
+    class Inspector(Mock):
+        def generate(self, request):
+            assert existing not in request.context.repository
+            assert request.context.snapshot_notice.omitted_files == 1
+            return super().generate(request)
+
+    runner = WorkflowRunner(
+        tmp_path, {Role.REVIEW: Inspector(), Role.QA: Inspector()}, force_sandbox=True
+    )
+    state = runner.start("demo", Settings(context_policy=ContextPolicy(max_bytes=1800)))
+    assert state.status == Status.COMPLETED
+    assert state.attempts[0].report.passed == 3

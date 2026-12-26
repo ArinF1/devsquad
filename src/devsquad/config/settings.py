@@ -30,6 +30,13 @@ Money = Annotated[
 ModelId = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$")]
 
 
+class ContextPolicy(Model):
+    """Hard limit on each technical role's serialized INPUT object."""
+
+    version: Literal[1] = 1
+    max_bytes: int = Field(gt=0)
+
+
 class Budget(Model):
     max_calls: int | None = Field(default=None, ge=0)
     max_tokens: int | None = Field(default=None, ge=0)
@@ -100,6 +107,7 @@ class Settings(BaseSettings):
     agents: dict[Role, AgentConfig] = Field(default_factory=dict)
     codex: CodexOptions = Field(default_factory=CodexOptions)
     workflow: Workflow = Field(default_factory=Workflow)
+    context_policy: ContextPolicy | None = None
     budget: Budget = Field(default_factory=Budget)
     evaluation_budget: Budget = Field(default_factory=Budget)
     pricing: list[Price] = Field(default_factory=list)

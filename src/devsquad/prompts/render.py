@@ -24,6 +24,16 @@ def _compact(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
+def compact_bytes(value: object) -> int:
+    return len(_compact(value).encode())
+
+
+def context_bytes(data: dict[str, Any]) -> int:
+    """Measure a fresh JSON dump with the same applied-file projection as render."""
+    _reference_applied_files(data)
+    return compact_bytes(data)
+
+
 def _schema(value: object) -> object:
     # A property named "title" has a schema object as its value. Keep that property.
     if isinstance(value, dict):

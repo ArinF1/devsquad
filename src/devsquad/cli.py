@@ -9,6 +9,7 @@ from devsquad.benchmark_cli import benchmark, metrics
 from devsquad.cli_common import (
     JsonOutput,
     MaxCalls,
+    MaxContextBytes,
     MaxCost,
     MaxSeconds,
     MaxTokens,
@@ -134,6 +135,7 @@ def run(
     config: Path | None = None,
     allow_edits: bool = False,
     max_calls: MaxCalls = None,
+    max_context_bytes: MaxContextBytes = None,
     max_tokens: MaxTokens = None,
     max_cost_usd: MaxCost = None,
     max_seconds: MaxSeconds = None,
@@ -153,7 +155,7 @@ def run(
             raise typer.Exit(2)
         raise typer.BadParameter("Choose --mock or --provider")
     with handle_errors(json_output):
-        settings = load_settings(config)
+        settings = load_settings(config, max_context_bytes)
         settings.budget = with_limits(
             settings.budget, max_calls, max_tokens, max_cost_usd, max_seconds
         )

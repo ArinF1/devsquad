@@ -2,9 +2,11 @@
 
 from decimal import Decimal
 
+from pydantic import Field
+
 from devsquad.accounting import Totals, totals
 from devsquad.budgets import Balance, balance
-from devsquad.config.settings import ProviderName, Role
+from devsquad.config.settings import ContextPolicy, ProviderName, Role
 from devsquad.models.base import Model
 from devsquad.models.telemetry import AgentCall, CallResult, Seconds
 from devsquad.orchestration.state import Run, Status
@@ -69,6 +71,10 @@ def breakdown(calls: list[AgentCall], providers: dict[Role, ProviderName]) -> Br
 
 
 class Metrics(Model):
+    context_policy: ContextPolicy | None = Field(
+        default=None, exclude_if=lambda p: p is None
+    )
+    context_error: str | None = Field(default=None, exclude_if=lambda e: e is None)
     run_id: str
     status: Status
     providers: dict[Role, ProviderName]
@@ -128,6 +134,8 @@ def measure(run: Run) -> Metrics:
     completed = sum(t.status == "DONE" for t in run.tickets)
     qa = [i.qa for i in inspections if i.qa != "UNAVAILABLE"]
     metrics = Metrics(
+        context_policy=run.context_policy,
+        context_error=run.error if run.failure == "context_limit" else None,
         run_id=run.id,
         status=run.status,
         failure=run.failure,

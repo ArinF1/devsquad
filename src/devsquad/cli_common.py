@@ -10,7 +10,7 @@ import typer
 from pydantic_settings import SettingsError
 from rich.console import Console
 
-from devsquad.config.settings import Budget, Settings
+from devsquad.config.settings import Budget, ContextPolicy, Settings
 from devsquad.errors import SquadError
 
 console = Console(markup=False, highlight=False)
@@ -34,14 +34,25 @@ MaxCost = Annotated[
 MaxSeconds = Annotated[
     float | None, typer.Option(help="Active time limit checked between operations.")
 ]
+MaxContextBytes = Annotated[
+    int | None,
+    typer.Option(
+        help="Select complete files to cap each technical INPUT JSON in UTF-8 bytes."
+    ),
+]
 
 
-def load_settings(config: Path | None) -> Settings:
-    if config is None:
-        return Settings()
-    return Settings(
-        **tomllib.loads(config.read_text(encoding="utf-8"), parse_float=Decimal)
+def load_settings(
+    config: Path | None, max_context_bytes: int | None = None
+) -> Settings:
+    options = (
+        tomllib.loads(config.read_text(encoding="utf-8"), parse_float=Decimal)
+        if config
+        else {}
     )
+    if max_context_bytes is not None:
+        options["context_policy"] = ContextPolicy(max_bytes=max_context_bytes)
+    return Settings(**options)
 
 
 def with_limits(

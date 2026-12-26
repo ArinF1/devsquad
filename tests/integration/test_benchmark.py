@@ -471,6 +471,42 @@ def test_multi_cli_keeps_cases_private_and_records_all_sources(tmp_path, monkeyp
     assert cli.invoke(app, [*args, "shipping", "--suite", "multi"]).exit_code == 1
 
 
+def test_context_policy_cli_report_and_benchmark_stop(tmp_path):
+    cli = CliRunner()
+    large = cli.invoke(app, ["benchmark", "list", "--suite", "large", "--json"])
+    assert [b["id"] for b in json.loads(large.output)] == ["renewal", "recipients"]
+    assert "criteria" not in large.output and "background" not in large.output
+    args = [
+        "benchmark",
+        "run",
+        "--mock",
+        "-w",
+        str(tmp_path),
+        "--json",
+        "--max-context-bytes",
+    ]
+    stopped = cli.invoke(app, [*args, "100", "--suite", "large"])
+    assert stopped.exit_code == 1, stopped.output
+    store = EvaluationStore(tmp_path)
+    report = store.load(json.loads(stopped.output)["id"])
+    assert report.summary.outcomes["context_limit"] == 2
+    assert all(
+        r.metrics.usage.total.calls == 1 and not r.checks for r in report.results
+    )
+    assert all("architect" in r.reason for r in report.results)
+    assert report.context_policy.max_bytes == 100
+    ok = cli.invoke(app, [*args, "4000", "calculator"])
+    assert ok.exit_code == 0, ok.output
+    raw = json.loads(ok.output)
+    saved = store.load(raw["id"])
+    baseline = runner.evaluate([TASK])
+    assert compare(baseline, saved)[0].byte_change == 0
+    raw["context_policy"]["max_bytes"] += 1
+    store.path(saved.id).write_text(json.dumps(raw))
+    with pytest.raises(WorkspaceError, match="context policy"):
+        store.load(saved.id)
+
+
 def test_inconsistent_context_rejected_and_v2_read_without_backfill(tmp_path):
     report = runner.evaluate([TASK])
     store = EvaluationStore(tmp_path)

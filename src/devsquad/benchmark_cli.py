@@ -12,6 +12,7 @@ from devsquad.budgets import Balance
 from devsquad.cli_common import (
     JsonOutput,
     MaxCalls,
+    MaxContextBytes,
     MaxCost,
     MaxSeconds,
     MaxTokens,
@@ -25,6 +26,7 @@ from devsquad.config.settings import ProviderName
 from devsquad.errors import SquadError
 from devsquad.evaluation.benchmarks import BENCHMARKS
 from devsquad.evaluation.context import ContextReport, Timing, context_report
+from devsquad.evaluation.large_workspace import LARGE_WORKSPACE
 from devsquad.evaluation.metrics import measure
 from devsquad.evaluation.multi_module import MULTI_MODULE
 from devsquad.evaluation.runner import evaluate
@@ -37,8 +39,8 @@ from devsquad.tools.workspace import Workspace
 benchmark = typer.Typer(
     no_args_is_help=True, help="Evaluate development tasks in disposable workspaces."
 )
-SUITES = {"original": BENCHMARKS, "multi": MULTI_MODULE}
-Suite = Literal["original", "multi"]
+SUITES = {"original": BENCHMARKS, "multi": MULTI_MODULE, "large": LARGE_WORKSPACE}
+Suite = Literal["original", "multi", "large"]
 
 
 def percent(value: float | None) -> str:
@@ -139,6 +141,19 @@ def show_context(context: ContextReport, calls: list[AgentCall]) -> None:
         f"Application prompts | measured {total.measured}/{total.attempts} attempts"
     )
     console.print(sizes)
+    for call in calls:
+        if call.request and (selection := call.request.selection):
+            console.print(
+                f"{call.role} | selection v{selection.policy.version} | "
+                f"Input {call.request.prompt.context_bytes}/{selection.policy.max_bytes} bytes "
+                f"(full {selection.full_context_bytes}) | Required {selection.required_files}"
+            )
+            for name, counts in (
+                ("Included", selection.included),
+                ("Omitted", selection.omitted),
+            ):
+                details = ", ".join(f"{k} {v}" for k, v in sorted(counts.items()))
+                console.print(f"  {name} {sum(counts.values())}", details)
     if p := total.prompt:
         console.print(
             "Context bytes | "
@@ -202,16 +217,20 @@ def show_efficiency(report: Evaluation) -> None:
 
 
 def label(report: Evaluation) -> str:
-    return (
+    mode = (
         f"SIMULATION ({report.scenario})"
         if report.simulated
         else f"LIVE ({report.provider})"
     )
+    if report.context_policy:
+        policy = report.context_policy
+        return f"{mode} | context v{policy.version}, {policy.max_bytes} bytes"
+    return mode
 
 
 @benchmark.command("list")
 def list_benchmarks(json_output: JsonOutput = False, suite: Suite = "original") -> None:
-    """List tasks in the original or multi-module suite without exposing hidden cases."""
+    """List tasks in a suite without exposing hidden cases."""
     tasks = list(SUITES[suite].values())
     if json_output:
         typer.echo(
@@ -325,6 +344,7 @@ def run_benchmarks(
     scenario: Literal["standard", "incorrect"] = "standard",
     config: Path | None = None,
     max_calls: MaxCalls = None,
+    max_context_bytes: MaxContextBytes = None,
     max_tokens: MaxTokens = None,
     max_cost_usd: MaxCost = None,
     max_seconds: MaxSeconds = None,
@@ -338,10 +358,10 @@ def run_benchmarks(
         if task is not None:
             if suite is not None:
                 raise SquadError("Choose a task or --suite")
-            catalog = BENCHMARKS | MULTI_MODULE
+            catalog = BENCHMARKS | MULTI_MODULE | LARGE_WORKSPACE
             if task not in catalog:
                 raise SquadError(
-                    "Unknown task. Use benchmark list or benchmark list --suite multi"
+                    "Unknown task. Use benchmark list with --suite original, multi or large"
                 )
             tasks = [catalog[task]]
         else:
@@ -353,7 +373,7 @@ def run_benchmarks(
             if not json_output:
                 console.print(f"Running {name} with {selected} ...")
 
-        settings = load_settings(config)
+        settings = load_settings(config, max_context_bytes)
         settings.evaluation_budget = with_limits(
             settings.evaluation_budget, max_calls, max_tokens, max_cost_usd, max_seconds
         )
@@ -471,7 +491,7 @@ def metrics(
             return
         console.print(run_id, "SIMULATION" if data.simulated else "LIVE", data.status)
         if data.failure:
-            console.print(data.failure, style="red")
+            console.print(data.context_error or data.failure, style="red")
         table = Table("Metric", "Value")
         table.add_row("Workflow duration", seconds(data.duration_seconds))
         table.add_row(
