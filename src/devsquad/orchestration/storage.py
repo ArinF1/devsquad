@@ -6,6 +6,7 @@ from pathlib import Path
 
 from devsquad.config.settings import Role
 from devsquad.errors import WorkspaceError
+from devsquad.models.architecture import PlannedArchitecture
 from devsquad.tools.workspace import Workspace, atomic_write, check_data, safe_child
 
 from .state import Run, Status, Step
@@ -73,6 +74,15 @@ class Store:
             state.id != run_id
             or set(state.providers) != set(Role)
             or state.cycle > state.workflow.max_revision_cycles
+            or (
+                state.context_policy
+                and state.context_policy.version != state.execution_version
+            )
+            or (
+                state.architecture is not None
+                and isinstance(state.architecture, PlannedArchitecture)
+                != (state.execution_version == 2)
+            )
         ):
             raise WorkspaceError("Invalid run metadata")
         if state.status != Status.COMPLETED and state.step not in (

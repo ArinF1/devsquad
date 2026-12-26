@@ -102,9 +102,30 @@ def test_feedback_loop(tmp_path, role):
 
 @pytest.mark.parametrize("limit", [0, 2])
 def test_revision_bound(tmp_path, limit):
-    state = execute(tmp_path, Scripted(Role.REVIEW, 10), limit)
+    class ChangingDiagnostics(Scripted):
+        def generate(self, request):
+            data = json.loads(super().generate(request))
+            if request.role == Role.REVIEW:
+                data["findings"][0]["line"] = self.failures
+            return json.dumps(data)
+
+    state = execute(tmp_path, ChangingDiagnostics(Role.REVIEW, 10), limit)
     assert state.status == Status.HUMAN
+    assert state.attempts[-1].decision == "limit"
     assert len(state.attempts) == limit + 1
+    assert WorkflowRunner(tmp_path).resume(state.id) == state
+
+
+@pytest.mark.parametrize("role", [Role.QA, Role.REVIEW])
+def test_same_rejected_work_stops_early_across_test_publication(tmp_path, role):
+    state = execute(tmp_path, Scripted(role, 10))
+    assert state.status == Status.HUMAN and "Repeated" in state.error
+    first, second = state.attempts
+    assert first.revision != second.revision
+    assert first.source_revision == second.source_revision
+    assert [a.decision for a in state.attempts] == ["revise", "repeated"]
+    assert measure(state).revisions == 1
+    assert state.current.status == "IN_PROGRESS"
     assert WorkflowRunner(tmp_path).resume(state.id) == state
 
 

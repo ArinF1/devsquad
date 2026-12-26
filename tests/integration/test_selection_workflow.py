@@ -103,6 +103,26 @@ def test_omitted_file_cannot_be_replaced_even_with_edits(tmp_path, role, path):
     target.write_text("#" * 5000)
     client = Capture()
     state = run_with(tmp_path, client).start("demo", limited(), allow_edits=True)
+    assert state.step == Step.ARCHITECT and state.failure == "provider_failure"
+    assert "omitted" in state.error and not client.inputs(role)
+    assert target.read_text() == "#" * 5000
+
+    # A provider can deviate from a valid plan. Exercise the later write guards too.
+    class Deviate(Capture):
+        def generate(self, request):
+            answer = super().generate(request)
+            if request.role == Role.ARCHITECT:
+                data = json.loads(answer)
+                plan = data["plans"][0]
+                if role == Role.DEVELOPER:
+                    plan["create"] = ["other.py"]
+                else:
+                    plan["tests"] = ["tests/test_other.py"]
+                return json.dumps(data)
+            return answer
+
+    client = Deviate()
+    state = run_with(tmp_path, client).start("demo", limited(), allow_edits=True)
     assert state.status == Status.FAILED
     assert path not in client.inputs(role)[0].repository
     assert (
@@ -146,7 +166,12 @@ def test_omitted_drift_blocks_approval_and_policy_survives_restart(
 
 @pytest.mark.parametrize(
     "cap,step,reserved",
-    [(100, Step.ARCHITECT, 1), (600, Step.BUILD, 2), (900, Step.INSPECT, 3)],
+    [
+        (100, Step.ARCHITECT, 1),
+        (600, Step.BUILD, 2),
+        (900, Step.BUILD, 2),
+        (1000, Step.INSPECT, 3),
+    ],
 )
 def test_pre_dispatch_failure_never_charges_blocked_role_or_peer(
     tmp_path, cap, step, reserved
@@ -259,7 +284,7 @@ def test_cli_policy_precedence_metrics_and_actionable_stop(tmp_path, monkeypatch
     ok = cli.invoke(app, [*args, "--max-context-bytes", "2048"])
     assert ok.exit_code == 0, ok.output
     report = json.loads(ok.output)
-    assert report["context_policy"] == {"version": 1, "max_bytes": 2048}
+    assert report["context_policy"] == {"version": 2, "max_bytes": 2048}
     assert report["agent_calls"][1]["request"]["selection"]["omitted"] == {
         "fallback": 1
     }

@@ -9,7 +9,7 @@ from devsquad.models.task import Backlog, Ticket
 from devsquad.models.testing import TestPlan
 
 from .base import Request
-from .mock import Mock
+from .mock import Mock, design_response
 
 
 @dataclass(frozen=True)
@@ -185,17 +185,22 @@ class BenchmarkMock(Mock):
                     ]
                 ).model_dump_json()
             case Role.ARCHITECT:
-                return Architecture(
-                    specification=self.feature,
-                    system_architecture="Coordinated package changes"
-                    if len(sources) > 1
-                    else "One pure module",
-                    api_contracts=[self.feature],
-                    database_schema="No storage",
-                    components=list(sources),
-                    tradeoffs=["Standard library only"],
-                    plan=["Implement the contract", "Run a smoke test"],
-                ).model_dump_json()
+                return design_response(
+                    request,
+                    Architecture(
+                        specification=self.feature,
+                        system_architecture="Coordinated package changes"
+                        if len(sources) > 1
+                        else "One pure module",
+                        api_contracts=[self.feature],
+                        database_schema="No storage",
+                        components=list(sources),
+                        tradeoffs=["Standard library only"],
+                        plan=["Implement the contract", "Run a smoke test"],
+                    ),
+                    sources,
+                    "tests/test_smoke.py",
+                )
             case Role.DEVELOPER:
                 return Implementation(
                     files=[

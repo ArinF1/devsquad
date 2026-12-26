@@ -69,7 +69,7 @@ The deliberately incorrect calculator passes its own smoke test and fails indepe
 
 ## Inspect request sizes
 
-[Context efficiency](docs/context-efficiency.md) explains how to distinguish application prompt bytes from provider token usage. Compact schemas and references to already-applied files reduced the five standard mock tasks from 75,022 to 66,886 bytes (10.84%). No live savings were measured.
+[Context efficiency](docs/context-efficiency.md) explains how to distinguish application prompt bytes from provider token usage. [Per-ticket planning](docs/context-efficiency.md#ticket-planning-measurements) increased the five standard mock tasks from 66,886 to 80,882 bytes across the same 25 calls. Live quality and cost effects are unknown.
 
 ```powershell
 $e = uv run --extra qa devsquad benchmark run --mock --json | ConvertFrom-Json
@@ -89,6 +89,19 @@ uv run --extra qa devsquad benchmark report $selected.id
 ```
 
 Each starter workspace has 51 files. In this example the technical roles received 9 or 10 files each, including the implementation target, helper, callers and existing test. See [selection rules and measurements](docs/context-efficiency.md#selecting-whole-files) before choosing a limit. A different limit can change which callers fit. Omitted files stay protected even with `--allow-edits`.
+
+## Inspect a ticket plan
+
+After the quick start, read the saved design offline. The Architect lists expected files, prerequisites, constraints and one check per acceptance criterion. A provisional plan can still fail in execution. A blocked plan stops the run before implementation.
+
+```powershell
+$run = Read-Host "Run ID from history"
+uv run devsquad plan $run -w $demo
+$design = uv run devsquad plan $run -w $demo --json | ConvertFrom-Json
+$design.plans[0]
+```
+
+The [planning walkthrough](docs/planning.md) follows four tickets, a failing regression test and a correction. Run `uv run --extra qa devsquad benchmark run --mock --suite chain` to try it in a disposable project.
 
 ## Limit and measure a run
 
@@ -112,6 +125,7 @@ flowchart TD
     B -->|Yes| P[Product Manager]
     B -->|No| F[FAILED]
     P --> S[Software Architect]
+    S -->|Blocked| H[HUMAN_REVIEW_REQUIRED]
     S --> D[Backend Developer]
     D --> V[Validate source and check optional approval]
     V -->|Rejected| X[REJECTED]
@@ -125,13 +139,13 @@ flowchart TD
     E -->|Accepted, more tickets| D
     E -->|Feedback, budget left| D
     E -->|All accepted| C[COMPLETED]
-    E -->|Revisions exhausted| H[HUMAN_REVIEW_REQUIRED]
+    E -->|Repeated failure or revisions exhausted| H
 ```
 
 | Role | Responsibility |
 | --- | --- |
 | Product Manager | Define user stories, priorities, acceptance criteria and dependencies. |
-| Software Architect | Design components, APIs, storage and implementation steps. Explain trade-offs. |
+| Software Architect | Design components, APIs and storage. Assess feasibility and plan each ticket against visible files. |
 | Backend Developer | Inspect the supplied snapshot, propose Python files and address consolidated feedback. |
 | QA Engineer | Write unittest cases, identify bugs and map tests to criteria. DevSquad executes them. |
 | Code Reviewer | Inspect the same revision independently and report actionable findings by severity and location. |
@@ -233,7 +247,7 @@ Only resume trusted local runs. They reuse their stored providers and edit permi
 | `FAILED` with `budget_exhausted` or `measurement_unavailable` | 1 | Inspect metrics and saved limits. Resume retains consumption. |
 | `FAILED` with `context_limit` | 1 | Review any earlier writes. Start a new run with more input bytes or disable selection. Resume keeps the same policy. |
 | `FAILED` or `INTERRUPTED` | 1 | Resolve the cause and resume the saved run. |
-| `HUMAN_REVIEW_REQUIRED` | 2 | The revision budget is exhausted. Inspect the final attempt. |
+| `HUMAN_REVIEW_REQUIRED` | 2 | Inspect the blocked plan, repeated failure or exhausted revision budget before starting a new run. |
 | `AWAITING_APPROVAL` | 3 | Inspect the diff, then approve or reject the batch. |
 
 A successful `reject` command exits with 0 and marks the run `REJECTED`. Resuming a rejected run leaves it stopped and exits with 1.

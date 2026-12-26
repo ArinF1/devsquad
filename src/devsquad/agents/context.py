@@ -12,7 +12,7 @@ from devsquad.repository.models import Profile
 from devsquad.repository.ranking import Ranking, rank
 from devsquad.tools.workspace import check_data
 
-from .team import BuildInput, DesignInput, Inspection, SnapshotNotice
+from .team import BuildInput, DesignInput, Inspection, SnapshotNotice, TicketDesign
 
 type TechnicalInput = DesignInput | BuildInput | Inspection
 
@@ -97,7 +97,7 @@ def prepare[T: (DesignInput, BuildInput, Inspection)](
         if isinstance(context, DesignInput)
         else _task(context.ticket)
     )
-    changed = (
+    changed: set[str] = (
         {f.path for f in context.implementation.files}
         if isinstance(context, Inspection)
         else set()
@@ -108,6 +108,14 @@ def prepare[T: (DesignInput, BuildInput, Inspection)](
         return view, None
 
     check_data(view.model_dump(mode="json"))
+    planned: set[str] = set()
+    prerequisites: set[str] = set()
+    if isinstance(context, BuildInput) and isinstance(
+        context.architecture, TicketDesign
+    ):
+        plan = context.architecture.plan
+        planned.update(plan.evidence + plan.edit + plan.reuse + plan.create)
+        prerequisites.update(p for item in context.prerequisites for p in item.files)
     ranking = rank(
         files,
         profile,
@@ -116,6 +124,8 @@ def prepare[T: (DesignInput, BuildInput, Inspection)](
         changed=changed,
         previous=previous or set(),
         feedback=_feedback(context),
+        planned=planned,
+        prerequisites=prerequisites,
     )
     full = _size(view)
     if full > policy.max_bytes:

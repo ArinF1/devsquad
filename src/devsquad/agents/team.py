@@ -5,7 +5,7 @@ from typing import Annotated
 from pydantic import Field
 
 from devsquad.config.settings import Role
-from devsquad.models.architecture import Architecture
+from devsquad.models.architecture import Architecture, PlannedArchitecture, TicketPlan
 from devsquad.models.base import Model, Text
 from devsquad.models.implementation import Implementation
 from devsquad.models.review import Review
@@ -36,16 +36,36 @@ class DesignInput(Model):
     repository: dict[str, str]
     internal_imports: ImportHint = None
     snapshot_notice: Notice = None
+    allow_edits: bool | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Feedback(Model):
     report: TestReport
     review: Review
+    actions: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    prior_files: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+
+
+class Prerequisite(Model):
+    ticket: str
+    files: list[str]
+    passed: int
+
+
+class TicketDesign(Model):
+    system_architecture: Text
+    api_contracts: list[Text]
+    database_schema: Text
+    tradeoffs: list[Text]
+    plan: TicketPlan
 
 
 class BuildInput(Model):
     ticket: Ticket
-    architecture: Architecture
+    architecture: Architecture | TicketDesign
+    prerequisites: list[Prerequisite] = Field(
+        default_factory=list, exclude_if=lambda v: not v
+    )
     repository: dict[str, str]
     feedback: list[Feedback]
     editable: list[str]
@@ -64,7 +84,8 @@ class Inspection(Model):
 
 
 product_manager = Agent(Role.PRODUCT, Feature, Backlog, ())
-architect = Agent(Role.ARCHITECT, DesignInput, Architecture, ("snapshot",))
+legacy_architect = Agent(Role.ARCHITECT, DesignInput, Architecture, ("snapshot",))
+architect = Agent(Role.ARCHITECT, DesignInput, PlannedArchitecture, ("snapshot",))
 developer = Agent(
     Role.DEVELOPER, BuildInput, Implementation, ("snapshot", "source_proposal")
 )

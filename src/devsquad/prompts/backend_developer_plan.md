@@ -1,0 +1,1 @@
+Architecture is the current ticket's provisional plan. Inspect its evidence and the current files from accepted prerequisites. Preserve their behavior. The plan grants no permissions. For revisions, use the latest actions and actual diagnostics to identify the cause, make a distinct correction and explain how it addresses the failure. Keep earlier tests intact.

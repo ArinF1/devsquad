@@ -1,15 +1,17 @@
 """Derive measurements from trusted workflow records without parsing agent prose."""
 
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import Field
 
 from devsquad.accounting import Totals, totals
 from devsquad.budgets import Balance, balance
 from devsquad.config.settings import ContextPolicy, ProviderName, Role
+from devsquad.models.architecture import PlannedArchitecture
 from devsquad.models.base import Model
 from devsquad.models.telemetry import AgentCall, CallResult, Seconds
-from devsquad.orchestration.state import Run, Status
+from devsquad.orchestration.state import Decision, Run, Status
 
 from .context import ContextReport, context_report
 
@@ -19,6 +21,7 @@ def rate(count: int, total: int) -> float | None:
 
 
 class Inspection(Model):
+    decision: Decision | None = Field(default=None, exclude_if=lambda v: v is None)
     qa_seconds: Seconds | None = None
     ticket: str
     cycle: int
@@ -71,6 +74,9 @@ def breakdown(calls: list[AgentCall], providers: dict[Role, ProviderName]) -> Br
 
 
 class Metrics(Model):
+    plan_status: Literal["blocked", "provisional"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     context_policy: ContextPolicy | None = Field(
         default=None, exclude_if=lambda p: p is None
     )
@@ -111,6 +117,7 @@ def measure(run: Run) -> Metrics:
         available = report.execution_error is None
         inspections.append(
             Inspection(
+                decision=attempt.decision,
                 qa_seconds=attempt.qa_seconds,
                 ticket=attempt.ticket,
                 cycle=attempt.cycle,
@@ -125,9 +132,7 @@ def measure(run: Run) -> Metrics:
         if available:
             first.setdefault(
                 attempt.ticket,
-                attempt.cycle == 0
-                and report.outcome == "PASSED"
-                and attempt.review.verdict == "APPROVED",
+                attempt.cycle == 0 and attempt.passed,
             )
 
     tickets = len(run.tickets)
@@ -157,6 +162,8 @@ def measure(run: Run) -> Metrics:
         ),
         intervention_required=run.status in (Status.PENDING, Status.HUMAN),
     )
+    if isinstance(run.architecture, PlannedArchitecture):
+        metrics.plan_status = "blocked" if run.architecture.blocked else "provisional"
     if run.telemetry is not None:
         calls = run.telemetry.calls
         outcomes = [result for call in calls for result in call.attempts]

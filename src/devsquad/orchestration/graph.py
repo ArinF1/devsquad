@@ -19,6 +19,7 @@ from devsquad.errors import (
     SquadError,
     WorkspaceError,
 )
+from devsquad.models.architecture import Architecture
 from devsquad.models.implementation import FileChange
 from devsquad.models.telemetry import CallResult, Telemetry
 from devsquad.providers.base import Provider
@@ -37,7 +38,8 @@ from devsquad.tools.workspace import (
 )
 
 from .approval import pending_changes, preview, proposal_id
-from .routing import evaluate, route
+from .planning import focus, prerequisites, validate_dependencies, validate_plan
+from .routing import actions, assess, evaluate, route
 from .state import Attempt, Run, Status, Step
 from .storage import Store
 
@@ -74,8 +76,11 @@ class WorkflowRunner:
         review_changes: bool = False,
     ) -> Run:
         check_text(request)
+        if settings.context_policy and settings.context_policy.version != 2:
+            raise WorkspaceError("New runs require context policy version 2.")
         with self.store.lock():
             state = Run(
+                execution_version=2,
                 telemetry=Telemetry(schema_version=3),
                 codex=settings.codex,
                 budget=settings.budget,
@@ -338,6 +343,7 @@ class WorkflowRunner:
         snapshot = self.workspace.scan()
         repo = snapshot.files
         retries = s.workflow.retries
+        planned = s.execution_version == 2
         if s.step not in (Step.WRITE, Step.EVALUATE) and manifest(repo) != s.manifest:
             raise WorkspaceError("Workspace changed since checkpoint")
 
@@ -353,32 +359,62 @@ class WorkflowRunner:
                     clients[Role.PRODUCT],
                     retries,
                     recorder=recorder,
+                    planned=planned,
+                    validate=validate_dependencies if planned else None,
                 )
                 s.tickets = backlog.tickets
                 s.step = Step.ARCHITECT
             case Step.ARCHITECT:
                 design, selection = prepare(
-                    team.DesignInput(tickets=s.tickets, repository=repo),
+                    team.DesignInput(
+                        tickets=s.tickets,
+                        repository=repo,
+                        allow_edits=s.allow_edits if planned else None,
+                    ),
                     current_profile(),
                     Role.ARCHITECT,
                     s.context_policy,
                 )
-                s.architecture = team.architect.run(
-                    design,
-                    clients[Role.ARCHITECT],
-                    retries,
-                    recorder=recorder,
-                    selection=selection,
-                )
+                if planned:
+                    design_result = team.architect.run(
+                        design,
+                        clients[Role.ARCHITECT],
+                        retries,
+                        recorder=recorder,
+                        selection=selection,
+                        planned=True,
+                        validate=lambda result: validate_plan(
+                            result, s, design.repository, self.workspace
+                        ),
+                    )
+                    s.architecture = design_result
+                    if design_result.blocked:
+                        s.status = Status.HUMAN
+                        s.error = "Plan blocked. Inspect constraints in architecture.md and resolve them before starting a new run."
+                        return
+                else:
+                    s.architecture = team.legacy_architect.run(
+                        design,
+                        clients[Role.ARCHITECT],
+                        retries,
+                        recorder=recorder,
+                        selection=selection,
+                    )
                 s.step = Step.BUILD
             case Step.BUILD:
                 assert s.architecture
                 s.current.status = "IN_PROGRESS"
-                attempts = [a for a in s.attempts if a.ticket == s.current.id]
+                attempts = [
+                    a
+                    for a in s.attempts
+                    if a.ticket == s.current.id
+                    and (not planned or not a.report.execution_error)
+                ]
                 build, selection = prepare(
                     team.BuildInput(
                         ticket=s.current,
-                        architecture=s.architecture,
+                        architecture=focus(s) if planned else s.architecture,
+                        prerequisites=prerequisites(s) if planned else [],
                         repository=repo,
                         editable=[
                             p
@@ -388,7 +424,14 @@ class WorkflowRunner:
                             and (s.allow_edits or p in s.owned)
                         ],
                         feedback=[
-                            team.Feedback(report=a.report, review=a.review)
+                            team.Feedback(
+                                report=a.report,
+                                review=a.review,
+                                actions=actions(a) if planned else [],
+                                prior_files=[f.path for f in a.implementation.files]
+                                if planned
+                                else [],
+                            )
                             for a in attempts
                         ],
                     ),
@@ -407,6 +450,7 @@ class WorkflowRunner:
                     retries,
                     recorder=recorder,
                     selection=selection,
+                    planned=planned,
                 )
                 self.workspace.validate(s.implementation.files, False)
                 if any(
@@ -426,6 +470,8 @@ class WorkflowRunner:
                 s.step = Step.EVALUATE
             case Step.EVALUATE:
                 attempt = s.attempts[-1]
+                # Check the binding before publishing any tests, including on replay.
+                assess(s, attempt)
                 if attempt.report.execution_error:
                     s.step = Step.INSPECT
                     s.error = attempt.report.execution_error
@@ -450,7 +496,10 @@ class WorkflowRunner:
         assert s.implementation and s.architecture
         context = team.Inspection(
             ticket=s.current,
-            architecture=s.architecture,
+            # Inspectors assess the shared design and actual revision independently.
+            architecture=Architecture.model_validate(
+                s.architecture.model_dump(exclude={"plans"})
+            ),
             repository=repo,
             implementation=s.implementation,
             revision=digest(repo),
@@ -494,15 +543,20 @@ class WorkflowRunner:
             s.workflow.timeout_seconds,
             s.providers[Role.QA] == ProviderName.MOCK and not self.force_sandbox,
         )
-        s.attempts.append(
-            Attempt(
-                qa_seconds=perf_counter() - started,
-                ticket=s.current.id,
-                cycle=s.cycle,
-                implementation=s.implementation,
-                revision=context.revision,
-                plan=plan,
-                report=report,
-                review=verdict,
+        attempt = Attempt(
+            qa_seconds=perf_counter() - started,
+            ticket=s.current.id,
+            cycle=s.cycle,
+            implementation=s.implementation,
+            revision=context.revision,
+            plan=plan,
+            report=report,
+            review=verdict,
+            source_revision=digest(
+                {p: text for p, text in repo.items() if not is_test(p)}
             )
+            if s.execution_version == 2
+            else None,
         )
+        assess(s, attempt)
+        s.attempts.append(attempt)

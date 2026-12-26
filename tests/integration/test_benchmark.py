@@ -385,11 +385,11 @@ def test_evaluation_duration_zero_stops_before_setup(monkeypatch):
 def test_standard_request_bounds():
     # Measured upper bounds for the v1 standard fixtures. See docs/context-efficiency.md.
     limits = {
-        "calculator": 13094,
-        "validation": 12610,
-        "tasks": 14093,
-        "median": 13428,
-        "refactor": 13661,
+        "calculator": 15910,
+        "validation": 15440,
+        "tasks": 16839,
+        "median": 16241,
+        "refactor": 16452,
     }
     report = runner.evaluate(list(BENCHMARKS.values()))
     assert report.summary.task_completion_rate == 1
@@ -405,7 +405,7 @@ def test_standard_request_bounds():
             and result.metrics.inspections[0].qa_seconds >= 0
         )
     efficiency = report.summary.efficiency
-    assert efficiency.context.total.prompt.schema_bytes <= 18260
+    assert efficiency.context.total.prompt.schema_bytes <= 24895
     assert efficiency.context.total.prompt.repository_files == 14
     assert efficiency.context.by_ticket == {}
     assert (

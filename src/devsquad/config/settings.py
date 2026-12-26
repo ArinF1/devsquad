@@ -33,7 +33,7 @@ ModelId = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$")]
 class ContextPolicy(Model):
     """Hard limit on each technical role's serialized INPUT object."""
 
-    version: Literal[1] = 1
+    version: Literal[1, 2] = 2
     max_bytes: int = Field(gt=0)
 
 

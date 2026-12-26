@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from importlib.resources import files
@@ -50,6 +51,8 @@ class Agent[Input: Model, Output: Model]:
         recorder: Recorder | None = None,
         *,
         selection: Selection | None = None,
+        validate: Callable[[Output], None] | None = None,
+        planned: bool = False,
     ) -> Output:
         started = perf_counter()
         if recorder is None:
@@ -60,11 +63,15 @@ class Agent[Input: Model, Output: Model]:
         if "repository" in self.input_type.model_fields:
             self.require("snapshot")
         building = perf_counter_ns()
+        prompts = files("devsquad.prompts")
+        instructions = prompts.joinpath(f"{self.role}.md").read_text(encoding="utf-8")
+        if planned:
+            instructions += "\n" + prompts.joinpath(f"{self.role}_plan.md").read_text(
+                encoding="utf-8"
+            )
         request = Request(
             role=self.role,
-            instructions=files("devsquad.prompts")
-            .joinpath(f"{self.role}.md")
-            .read_text(encoding="utf-8"),
+            instructions=instructions,
             context=self.input_type.model_validate(context).model_copy(deep=True),
             output_schema=self.output_type.model_json_schema(),
         )
@@ -92,11 +99,20 @@ class Agent[Input: Model, Output: Model]:
                         validating = perf_counter_ns()
                         try:
                             result = self._validate(response)
+                            if validate:
+                                validate(result)
                         finally:
                             request.trace.validation_seconds = _elapsed(validating)
-                    except (ValidationError, InvalidResponse):
+                    except (ValidationError, InvalidResponse) as error:
                         outcome = CallResult.INVALID
                         if attempt == retries:
+                            if isinstance(error, InvalidPlan):
+                                raise
+                            if self.role == Role.ARCHITECT and validate:
+                                raise InvalidPlan(
+                                    "Invalid architect response. Supply one complete plan per ticket "
+                                    "with valid paths, prerequisites and verification steps."
+                                ) from None
                             raise InvalidResponse(
                                 f"Invalid structured output from {self.role}"
                             ) from None
@@ -143,3 +159,7 @@ class Agent[Input: Model, Output: Model]:
 
 class InvalidResponse(RetryableError):
     """The provider returned data outside the response contract."""
+
+
+class InvalidPlan(InvalidResponse):
+    """Fixed local diagnostics only. Never include provider text or paths."""

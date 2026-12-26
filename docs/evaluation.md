@@ -81,6 +81,10 @@ Expect exit 1 for both faulty runs. Compare the same scenario and task definitio
 
 Both tasks check the changed module and an unchanged caller two imports away. In both scenarios each QA run discovers one prior test and one proposed smoke test. Inspect `results[].metrics.inspections` alongside `results[].checks`. The real sandbox tests separately observe which files were visible at dispatch. The scripts use fixed proposals, so the results cannot establish whether a live agent would solve these tasks with a given subset.
 
+## Coordinated tickets
+
+The [parcel workflow](planning.md) adds one task in `--suite chain`. It makes 17 mock calls across four ordered tickets, including a correction after a real test failure. Both scenarios finish with five passing QA tests. The standard version meets all five criteria and passes 11 cases. The incorrect one meets four criteria and passes ten cases. An independent empty remote order exposes an unwanted surcharge. Use `benchmark run parcels --mock` for the individual task. A disposable benchmark retains its measured outcomes in the report. Use `plan` on an ordinary workflow for the actual design.
+
 ## How independent checks work
 
 ```mermaid
@@ -123,7 +127,7 @@ A task receives one success only when the workflow completes and every expected 
 | `budget_exhausted` | A workflow or evaluation limit stopped work, including tasks denied before setup |
 | `measurement_unavailable` | A limit required unavailable telemetry or pricing |
 | `context_limit` | A technical role's mandatory input exceeded the saved byte limit before dispatch. The summary includes this outcome key only when observed. |
-| `human_intervention` | Revision budget exhausted or a human decision stopped the workflow |
+| `human_intervention` | Blocked plan, repeated failure, exhausted revisions or human decision |
 | `skipped` | Interrupted task or remaining work after interruption |
 
 The summary retains counts by outcome. Task completion is successes divided by all non-skipped tasks, including failures and human escalations. First-attempt success uses the same denominator and requires a verified task whose tickets passed their first assessment without revisions. Human intervention rate counts escalations over that same denominator. Coverage pools criteria for fully checked tasks only. Inspect the outcome counts alongside coverage, since a provider that fails before verification has no measured coverage. Undefined rates are `null` in JSON and `n/a` in tables.

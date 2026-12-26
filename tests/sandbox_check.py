@@ -212,7 +212,7 @@ def test_large_workspaces_preserve_evidence_and_detect_regressions(monkeypatch):
         )
         assert len(observations) == 8
         assert sum(count for _, count in observations.values()) == (
-            49 if scenario == "standard" else 47
+            50 if scenario == "standard" else 48
         )
         assert [r.checks for r in larger.results] == [r.checks for r in full.results]
         assert all(
@@ -274,3 +274,147 @@ def test_wasi_runs_tests_omitted_from_both_inspectors(tmp_path):
     state = runner.start("demo", Settings(context_policy=ContextPolicy(max_bytes=1800)))
     assert state.status == Status.COMPLETED
     assert state.attempts[0].report.passed == 3
+
+
+def test_parcel_chain_revises_then_grades_only_final_behavior(monkeypatch):
+    from devsquad.config.settings import ContextPolicy, Role, Settings
+    from devsquad.evaluation import verification
+    from devsquad.evaluation.chain import CHAIN
+    from devsquad.evaluation.runner import evaluate
+    from devsquad.providers.parcel_mock import ParcelMock
+
+    task = CHAIN["parcels"]
+    generate = ParcelMock.generate
+    guest = verification.run_guest
+    builds = []
+    mounts = []
+
+    def observe(self, request):
+        text = request.render()
+        assert all(g.description not in text for g in task.criteria)
+        assert "[11,true]" not in text and "[0,true]" not in text
+        if request.role == Role.DEVELOPER:
+            builds.append(request.context)
+        return generate(self, request)
+
+    def inspect(files, cwd, timeout, program, stdin):
+        mounts.append(set(files))
+        assert "expected" not in program
+        return guest(files, cwd, timeout, program, stdin)
+
+    monkeypatch.setattr(verification, "run_guest", inspect)
+    monkeypatch.setattr(ParcelMock, "generate", observe)
+    for scenario in ("standard", "incorrect"):
+        builds.clear()
+        mounts.clear()
+        report = evaluate(
+            [task],
+            scenario=scenario,
+            settings=Settings(context_policy=ContextPolicy(max_bytes=3200)),
+        )
+        result = report.results[0]
+        assert result.outcome == ("success" if scenario == "standard" else "incorrect")
+        assert mounts == [task.required(g) for g in task.criteria for _ in g.cases]
+        assert result.criteria_met == (5 if scenario == "standard" else 4)
+        assert [
+            i for i, c in enumerate(result.checks, 1) if c.outcome == "mismatch"
+        ] == ([] if scenario == "standard" else [10])
+        assert {c.outcome for c in result.checks} <= {"passed", "mismatch"}
+        metrics = result.metrics
+        assert metrics.tickets_completed == 4 and metrics.revisions == 1
+        assert metrics.retries == 0 and metrics.usage.total.calls == 17
+        assert [(a.ticket, a.cycle, a.qa, a.passed) for a in metrics.inspections] == [
+            ("zone", 0, "PASSED", 2),
+            ("packing", 0, "FAILED", 2),
+            ("packing", 1, "PASSED", 3),
+            ("transport", 0, "PASSED", 4),
+            ("quote", 0, "PASSED", 5),
+        ]
+        assert all(b.ticket.id == b.architecture.plan.ticket for b in builds)
+        assert [len(b.feedback) for b in builds] == [0, 0, 1, 0, 0]
+        assert "test_single" in builds[2].feedback[0].report.failures[0]
+        assert builds[2].feedback[0].actions and builds[2].feedback[0].prior_files == [
+            "packing.py"
+        ]
+        assert "units // 5" in builds[2].repository["packing.py"]
+        assert "(units + 4)" in builds[3].repository["packing.py"]
+        assert [p.ticket for p in builds[-1].prerequisites] == ["transport", "zone"]
+        for item in builds[-1].prerequisites:
+            assert item.files == sorted(
+                [f"{item.ticket}.py", f"tests/test_{item.ticket}.py"]
+            )
+            assert set(item.files) <= builds[-1].repository.keys()
+        final = next(
+            c.request
+            for c in metrics.agent_calls
+            if c.ticket == "quote" and c.role == Role.DEVELOPER
+        )
+        assert (
+            final.prompt.context_bytes <= 3200
+            and final.prompt.field_bytes["prerequisites"] > 0
+        )
+        assert final.selection.included["prerequisite"] == 4
+        for private in (
+            "test_single",
+            "tests/test_packing.py",
+            "Keep public names",
+            "units // 5",
+        ):
+            assert private not in metrics.model_dump_json()
+
+
+def test_interrupted_parcel_revision_resumes_with_pending_approvals(tmp_path):
+    from devsquad.config.settings import Role, Settings
+    from devsquad.evaluation.chain import CHAIN
+    from devsquad.evaluation.metrics import measure
+    from devsquad.orchestration.graph import WorkflowRunner
+    from devsquad.orchestration.state import Status, Step
+    from devsquad.providers.parcel_mock import ParcelMock
+
+    task = CHAIN["parcels"]
+    for path, content in task.starters.items():
+        target = tmp_path / path
+        target.parent.mkdir(exist_ok=True, parents=True)
+        target.write_bytes(content.encode())
+
+    class Interrupt(ParcelMock):
+        def generate(self, request):
+            if request.role == Role.DEVELOPER and request.context.feedback:
+                raise KeyboardInterrupt
+            return super().generate(request)
+
+    def runner(client):
+        return WorkflowRunner(tmp_path, {r: client for r in Role}, force_sandbox=True)
+
+    workflow = runner(Interrupt(False))
+    state = workflow.start(
+        task.feature, Settings(), allow_edits=True, review_changes=True
+    )
+    codes = []
+    while state.status == Status.PENDING:
+        code, _ = workflow.diff(state.id)
+        codes.append(code)
+        if state.step == Step.EVALUATE and state.current.id == "packing":
+            assert state.attempts[-1].decision == "revise"
+            assert workflow.resume(state.id) == state
+        state = workflow.decide(state.id, code, approve=True)
+    assert (
+        state.status == Status.INTERRUPTED
+        and state.step == Step.BUILD
+        and state.cycle == 1
+    )
+    assert [t.status for t in state.tickets] == ["DONE", "IN_PROGRESS", "TODO", "TODO"]
+    assert (
+        state.attempts[-1].report.failures and state.attempts[-1].decision == "revise"
+    )
+    assert (tmp_path / "transport.py").read_text() == task.fixture["transport.py"]
+    restarted = runner(ParcelMock(False))
+    resumed = restarted.resume(state.id)
+    while resumed.status == Status.PENDING:
+        code, _ = restarted.diff(state.id)
+        codes.append(code)
+        resumed = restarted.decide(state.id, code, approve=True)
+    assert resumed.status == Status.COMPLETED
+    assert resumed.attempts[:2] == state.attempts
+    assert measure(resumed).human_decisions == len(set(codes)) == len(codes) == 9
+    assert measure(resumed).usage.total.calls == 18

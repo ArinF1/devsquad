@@ -7,8 +7,8 @@ A run begins in `cli.run`. The user chooses a workspace and optionally a TOML fi
 Before entering the graph, the runner uses the same offline checks as `doctor`. It probes each selected CLI once per check and looks for the optional WASI package when QA uses a live provider. A missing dependency stops the workflow before inference. Each CLI adapter also verifies its restrictions when preparing an individual call.
 
 1. The Product Manager receives only the feature. `Backlog` validates IDs, rejects missing dependencies and cycles, and puts prerequisites first. It chooses the first ready ticket in the original order to keep the result predictable.
-2. The Architect sees all ordered tickets and a filtered repository snapshot. Technical inputs can include role-specific internal import maps. One design covers the backlog.
-3. The Developer sees one ticket, the design, the current snapshot, editable paths and previous QA and review feedback for that ticket. The result is a list of complete file proposals with decisions.
+2. The Architect sees all ordered tickets, the existing-source edit setting and a filtered repository snapshot. [Plan validation](planning.md) checks per-ticket work against that view before any development. A blocked design stops the backlog for human review.
+3. The Developer sees one ticket and its plan, shared contracts and constraints, actual direct prerequisite files, the current snapshot, editable paths and previous assessed QA and review feedback for that ticket. The result is a list of complete file proposals with decisions.
 4. DevSquad checks the proposed source paths, saves the proposal and checks the write policy. If human review is enabled, a changed batch waits for approval before writing. A SHA-256 manifest records the expected contents of each visible file.
 5. QA and Review independently inspect the same implementation and whole-snapshot digest. Their files and import hints can differ by role. They run in a thread pool with one or two workers. Their only outputs are data. The reviewer can return findings and a verdict. QA can propose new tests.
 6. The runner executes the approved test command against that revision plus the proposed tests. It saves the report, test sources, review, implementation and digest together as an `Attempt`. The evaluation step checks for outside changes before publishing tests and choosing the next step.
@@ -35,6 +35,7 @@ A fixed sequence of functions works until an inspection can send work back to th
 stateDiagram-v2
     [*] --> Product
     Product --> Design
+    Design --> Human: blocked
     Design --> Build
     Build --> Apply
     Apply --> AwaitSource: review requested
@@ -47,7 +48,7 @@ stateDiagram-v2
     AwaitTests --> Rejected: declined
     Evaluate --> Build: feedback and budget left
     Evaluate --> Build: approved and another ticket
-    Evaluate --> Human: budget exhausted
+    Evaluate --> Human: repeated failure or revision limit
     Evaluate --> Completed: last ticket accepted
     Evaluate --> Failed: runner unavailable
 ```
@@ -58,7 +59,7 @@ The two waiting states represent `AWAITING_APPROVAL` at different write steps. A
 
 `state.json` is authoritative. It stores the request, provider choices, workflow, optional context policy, ordered tickets, ticket index, revision counter, next step, manifest, owned paths, previous attempts, events and any current error. Resume uses the stored policy version and limit. An absent policy retains full snapshots even if the current environment enables selection. Separate artifacts expose the latest outputs for inspection. Files use temporary writes and atomic replacement. A workspace lock prevents simultaneous DevSquad writers.
 
-Proposals are checkpointed before applying them. On recovery an already-written file is accepted only if it matches the proposal exactly. Other snapshot drift stops the run. The whole batch is not one filesystem transaction. A crash may leave some files written, and an interrupted provider call may need to run again. Restore the expected working tree or start a fresh run after manually reconciling changes. Completed, rejected and revision-exhausted runs remain terminal. Pending decisions require `approve` or `reject`.
+Proposals are checkpointed before applying them. On recovery an already-written file is accepted only if it matches the proposal exactly. Other snapshot drift stops the run. The whole batch is not one filesystem transaction. A crash may leave some files written, and an interrupted provider call may need to run again. Restore the expected working tree or start a fresh run after manually reconciling changes. Completed, rejected and human-review runs remain terminal. Pending decisions require `approve` or `reject`.
 
 Only resume checkpoints you created and trust. Local validation checks structure and paths but does not authenticate the author of a checkpoint. Treat the saved request, proposals, test diagnostics and backups like source code.
 

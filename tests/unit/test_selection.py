@@ -57,8 +57,10 @@ def test_invalid_limit(value):
 
 
 def test_policy_version_cannot_silently_change_on_resume():
+    assert ContextPolicy(max_bytes=4096, version=1).version == 1
+    assert ContextPolicy(max_bytes=4096).version == 2
     with pytest.raises(ValidationError):
-        ContextPolicy(max_bytes=4096, version=2)
+        ContextPolicy(max_bytes=4096, version=3)
 
 
 def test_required_omission_cannot_be_recorded_as_valid_telemetry():

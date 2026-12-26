@@ -1,0 +1,1 @@
+Describe observable behavior, leaving paths and feasibility to the Architect unless the user specifies them. Group changes that only work together. Give each ticket a distinct outcome that can pass QA before its dependents start. List only direct prerequisites, once each.

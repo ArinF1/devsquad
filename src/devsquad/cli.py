@@ -20,8 +20,10 @@ from devsquad.cli_common import (
     with_limits,
 )
 from devsquad.config.settings import ProviderName
+from devsquad.errors import WorkspaceError
 from devsquad.evaluation.metrics import measure
 from devsquad.orchestration.graph import WorkflowRunner
+from devsquad.orchestration.routing import actions
 from devsquad.orchestration.state import Run, Status, Step
 from devsquad.orchestration.storage import Store
 from devsquad.project_cli import analyze, impact, project
@@ -42,7 +44,7 @@ app.command()(impact)
 
 def summary(state: Run) -> None:
     console.print(
-        f"{state.id}  {state.status}  revisions {sum(a.cycle > 0 for a in state.attempts)}",
+        f"{state.id}  {state.status}  revisions {len({(a.ticket, a.cycle) for a in state.attempts if a.cycle})}",
         style="bold",
     )
     if state.simulated:
@@ -52,6 +54,8 @@ def summary(state: Run) -> None:
         )
     for ticket in state.tickets:
         console.print(f"{ticket.id}  {ticket.status}  {ticket.title}")
+    if state.architecture:
+        console.print(f"Design and plan in .devsquad/runs/{state.id}/architecture.md")
     for attempt in state.attempts:
         report = attempt.report
         console.print(
@@ -65,6 +69,8 @@ def summary(state: Run) -> None:
             console.print(
                 f"{finding.severity} {finding.file}:{finding.line or '?'} {finding.explanation} -> {finding.suggestion}"
             )
+        if attempt.decision:
+            console.print(f"Assessment {attempt.decision}", *actions(attempt))
     if state.error:
         console.print(state.error, style="red")
     if state.status == Status.PENDING:
@@ -208,6 +214,24 @@ def resume(
             workspace, progress=(lambda _: None) if json_output else console.print
         )
         finish(runner.resume(run_id), json_output)
+
+
+@app.command()
+def plan(
+    run_id: str, workspace: Project = Path("."), json_output: JsonOutput = False
+) -> None:
+    """Read the saved design and ticket plans offline. Project text is untrusted."""
+    with handle_errors(json_output):
+        state = Store(Workspace(workspace)).load(run_id)
+        if state.architecture is None:
+            raise WorkspaceError(
+                state.error or "No validated plan yet. Check run status."
+            )
+        typer.echo(
+            state.architecture.model_dump_json()
+            if json_output
+            else state.architecture.markdown()
+        )
 
 
 @app.command()

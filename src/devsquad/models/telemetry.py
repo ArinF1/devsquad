@@ -24,6 +24,8 @@ Component = Literal[
     "revision",
     "editable",
     "feedback",
+    "prerequisites",
+    "allow_edits",
     "other",
 ]
 
@@ -70,6 +72,8 @@ class Reason(StrEnum):
     FEEDBACK = "feedback"
     PATH = "ticket_path"
     MODULE = "ticket_module"
+    PLAN = "plan"
+    PREREQUISITE = "prerequisite"
     DEPENDENCY = "dependency"
     CALLER = "caller"
     TEST = "affected_test"
@@ -95,6 +99,10 @@ class Selection(Model):
             Reason.PATH,
             Reason.MODULE,
         }
+        added = {Reason.PLAN, Reason.PREREQUISITE}
+        if self.policy.version == 1 and added.intersection(self.included):
+            raise ValueError("Planning evidence requires context policy 2")
+        required.update(added)
         if required.intersection(self.omitted) or self.required_files != sum(
             self.included.get(reason, 0) for reason in required
         ):

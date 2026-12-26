@@ -25,6 +25,7 @@ from devsquad.cli_common import (
 from devsquad.config.settings import ProviderName
 from devsquad.errors import SquadError
 from devsquad.evaluation.benchmarks import BENCHMARKS
+from devsquad.evaluation.chain import CHAIN
 from devsquad.evaluation.context import ContextReport, Timing, context_report
 from devsquad.evaluation.large_workspace import LARGE_WORKSPACE
 from devsquad.evaluation.metrics import measure
@@ -39,8 +40,13 @@ from devsquad.tools.workspace import Workspace
 benchmark = typer.Typer(
     no_args_is_help=True, help="Evaluate development tasks in disposable workspaces."
 )
-SUITES = {"original": BENCHMARKS, "multi": MULTI_MODULE, "large": LARGE_WORKSPACE}
-Suite = Literal["original", "multi", "large"]
+SUITES = {
+    "original": BENCHMARKS,
+    "multi": MULTI_MODULE,
+    "large": LARGE_WORKSPACE,
+    "chain": CHAIN,
+}
+Suite = Literal["original", "multi", "large", "chain"]
 
 
 def percent(value: float | None) -> str:
@@ -358,10 +364,14 @@ def run_benchmarks(
         if task is not None:
             if suite is not None:
                 raise SquadError("Choose a task or --suite")
-            catalog = BENCHMARKS | MULTI_MODULE | LARGE_WORKSPACE
+            catalog = {
+                key: task
+                for suite_tasks in SUITES.values()
+                for key, task in suite_tasks.items()
+            }
             if task not in catalog:
                 raise SquadError(
-                    "Unknown task. Use benchmark list with --suite original, multi or large"
+                    "Unknown task. Use benchmark list with --suite original, multi, large or chain"
                 )
             tasks = [catalog[task]]
         else:
@@ -494,6 +504,8 @@ def metrics(
             console.print(data.context_error or data.failure, style="red")
         table = Table("Metric", "Value")
         table.add_row("Workflow duration", seconds(data.duration_seconds))
+        if data.plan_status:
+            table.add_row("Plan", data.plan_status)
         table.add_row(
             "Tickets completed",
             f"{data.tickets_completed}/{data.tickets} ({percent(data.ticket_completion_rate)})",
@@ -550,6 +562,7 @@ def metrics(
                 f"revision {i.cycle}",
                 i.qa,
                 i.review,
+                i.decision or "",
                 "QA execution",
                 seconds(i.qa_seconds),
             )

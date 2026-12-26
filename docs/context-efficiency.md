@@ -18,7 +18,7 @@ flowchart LR
     P -.-> C[Provider conversation and upstream calls]
 ```
 
-[The graph](../src/devsquad/orchestration/graph.py) builds the role-specific inputs in [team.py](../src/devsquad/agents/team.py). Each invocation starts a fresh conversation. The Product Manager receives the feature alone. The Architect gets every ordered ticket and the filtered snapshot. The Developer gets the current ticket, architecture, snapshot, editable paths and all previous QA reports and reviews for this ticket. QA and Review independently get the current ticket, architecture, post-write snapshot, implementation and revision digest. The new QA tests are unavailable to the simultaneous reviewer.
+[The graph](../src/devsquad/orchestration/graph.py) builds the role-specific inputs in [team.py](../src/devsquad/agents/team.py). Each invocation starts a fresh conversation. The Product Manager receives the feature alone. The Architect gets every ordered ticket, the edit setting and the filtered snapshot. The Developer gets the current ticket, [focused plan](planning.md), shared design constraints, direct prerequisite evidence, snapshot, editable paths and earlier assessments for this ticket. QA and Review independently get the current ticket, shared architecture, post-write snapshot, implementation and revision digest. The new QA tests are unavailable to the simultaneous reviewer.
 
 [Agent.run](../src/devsquad/agents/base.py) checks permissions, copies and validates the input, loads the role Markdown, builds the Pydantic output schema and scans the decoded context. [Request.render()](../src/devsquad/providers/base.py) returns the same in-memory string [the renderer](../src/devsquad/prompts/render.py) measured. Its order is role Markdown, shared untrusted-input and JSON-only instructions, output schema, the newline-delimited `INPUT` marker and a JSON object. The CLI passes exactly its UTF-8 encoding through stdin with no extra newline. Process arguments and the provider's own messages are outside this boundary.
 
@@ -105,6 +105,8 @@ Required files receive one reason each, in the following precedence order.
 | `revision` | At the next build, previous source and test proposals for this ticket, in their current on-disk versions. |
 | `feedback` | Exact references in prior diagnostics or findings. All original reports and reviews remain in the Developer input. |
 | `ticket_path`, `ticket_module` | A visible relative path with forward slashes or a unique, case-sensitive dotted module name, including the longest matching prefix of a qualified name such as `shop.cart.total`. |
+| `plan` | With policy 2, the Developer keeps plan evidence, existing edit and reuse targets and any already-created source. |
+| `prerequisite` | With policy 2, the Developer keeps actual source and test paths from completed direct prerequisites, including earlier corrections. |
 
 A bare word can also match a top-level module. For example, “as a caller” can require `caller.py`. Use specific path names when writing tasks. Ambiguous module names supply no exact module match. File paths and unique names still work for unparseable sources, whose missing edges can reduce relevance. The profile must match the filtered snapshot. The workflow rebuilds stale, invalid or missing knowledge before use.
 
@@ -123,6 +125,8 @@ Inspect `metrics` or `benchmark report` offline. In JSON, `context_policy` recor
 The graph blocks edits to omitted files before a developer proposal can become pending. Workspace permissions, whole-snapshot limits, manifests, revision digests, approval checks, sandbox test execution and verifier mounts remain independent of visibility. The [large-workspace comparison](#large-workspace-measurements) illustrates why the default remains unchanged.
 
 ## Offline baseline
+
+The following baseline, import, package and large tables are historical measurements through `6bcb657`. See [ticket planning measurements](#ticket-planning-measurements) for the current inputs and limits.
 
 Five version-1 tasks, standard scenario, default limits, Python 3.12.13, Pydantic 2.14.4 and the locked QA environment. The original and optimized runs each made 25 mock calls without retries or revisions. Both completed five workflows and passed 30/30 independent cases and 15/15 criteria. All rendered characters in this fixture were ASCII, so **each byte count below also equals the character count**. Percentage reductions use the original size as denominator.
 
@@ -229,6 +233,25 @@ Each technical input had one mandatory target. The [sandbox comparison](../tests
 At 3,200 bytes the Architect saw ten files and the other technical roles saw nine each. Standard prompts shrank by 84.77%. At 4,096 a large direct caller fit earlier in the ordering and crowded out smaller files. A one-byte difference in an implementation can also change the next file that fits. This greedy policy prioritizes rank and cannot guarantee that increasing the limit retains every previously selected file. All three modes passed 6/6 standard criteria. Both faulty versions passed two QA tests per task and then failed three independent cases each. Scripted proposals do not depend on the selected evidence. These runs measure input size and verifier behavior. Live reasoning quality, latency, token usage and spending effects remain unknown.
 
 With selection disabled, rerunning the original and multi-module suites preserved every per-role total in the preceding table of package measurements, all seven definition digests, all standard successes and every faulty mismatch.
+
+## Ticket planning measurements
+
+Compared with `6bcb657` on the same Windows Python 3.12.13 environment, using the locked QA dependencies. Values are total prompt bytes across a suite, standard / incorrect. The earlier tables give the per-role starting values. Both scenarios have the same per-role increases in each row. QA and Review stayed unchanged on the nine existing tasks. All nine definition digests, final source digests and case outcomes matched their respective controls in both scenarios and every selection mode.
+
+| Suite | Calls | Product | Architect | Developer | QA | Review | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original | 25 | 9,820 | 21,940 | 15,293 | 17,002 / 17,011 | 16,827 / 16,836 | 80,882 / 80,900 |
+| Multi | 10 | 4,277 | 10,140 | 8,112 | 8,733 / 8,731 | 8,802 / 8,800 | 40,064 / 40,060 |
+| Large full | 10 | 4,020 | 65,192 | 64,885 | 62,870 / 62,875 | 63,168 / 63,173 | 260,135 / 260,145 |
+| Large 3,200 | 10 | 4,020 | 13,415 | 9,386 | 8,826 / 8,831 | 8,986 / 8,991 | 44,633 / 44,643 |
+| Large 4,096 | 10 | 4,020 | 15,306 | 11,186 | 11,207 / 11,240 | 11,137 / 11,170 | 52,856 / 52,922 |
+| Chain | 17 | 2,062 | 5,410 | 17,882 | 16,300 / 16,284 | 16,290 / 16,274 | 57,944 / 57,912 |
+
+Product instructions added 274 bytes per task. The Architect added 2,205 per task for plan guidance, the typed schema and edit setting. Developer totals increased by 1,601 original, 357 multi and 593, 902 and 701 for the three large modes respectively. The focused plan replaces the overall specification and backlog steps while retaining shared interfaces and trade-offs. Original schema bytes rose from 18,260 to 24,895. The standard per-task bounds in bytes are calculator 15,910, validation 15,440, tasks 16,839, median 16,241 and refactor 16,452.
+
+Large mandatory targets appeared 8/8 times per scenario in all three modes. The broader seven-file checklist had 56/56 appearances in full and at 3,200 bytes. At 4,096 it had 50/56 standard and 48/56 incorrect, up one appearance each. Both modes still use greedy selection. Each 3,200-byte view contained nine or ten whole files. All 16 standard cases passed in each mode. Each faulty implementation passed both QA tests and failed three independent cases.
+
+The [new parcel task](planning.md) has no historical baseline. The 17 calls include two shared planning calls and five rounds of development, QA and review. One round corrects a real regression. Independent results were 11/11 and 10/11 after five final QA passes in both scenarios. Across ten distinct tasks the standard versions passed 73 cases and 32 criteria. Independent mismatches caught all ten faulty versions. These are scripted proposals. The measurements cannot establish live reasoning quality, latency, usage or cost.
 
 ## Provider context, tokenization and caching
 

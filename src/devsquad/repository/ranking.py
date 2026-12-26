@@ -53,6 +53,8 @@ def rank(
     changed: set[str],
     previous: set[str],
     feedback: str,
+    planned: set[str] | None = None,
+    prerequisites: set[str] | None = None,
 ) -> Ranking:
     if profile.fingerprint != digest(files):
         raise WorkspaceError("Context selection requires current project knowledge")
@@ -72,6 +74,8 @@ def rank(
         (feedback_paths | feedback_modules, Reason.FEEDBACK),
         (paths, Reason.PATH),
         (named, Reason.MODULE),
+        (planned or set(), Reason.PLAN),
+        (prerequisites or set(), Reason.PREREQUISITE),
     ):
         for path in group.intersection(files):
             reasons.setdefault(path, reason)

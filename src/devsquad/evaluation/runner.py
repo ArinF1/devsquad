@@ -16,6 +16,7 @@ from devsquad.errors import SquadError
 from devsquad.orchestration.graph import WorkflowRunner, manifest
 from devsquad.orchestration.state import Status
 from devsquad.providers.benchmark_mock import BenchmarkMock
+from devsquad.providers.parcel_mock import ParcelMock
 from devsquad.tools.workspace import digest, safe_child
 
 from .benchmarks import Benchmark
@@ -47,7 +48,11 @@ def _run_task(
 
     overrides = {}
     if provider == ProviderName.MOCK:
-        mock = BenchmarkMock(task.id, task.module, task.feature, incorrect)
+        mock = (
+            ParcelMock(incorrect)
+            if task.id == "parcels"
+            else BenchmarkMock(task.id, task.module, task.feature, incorrect)
+        )
         overrides = {role: mock for role in Role}
     runner = WorkflowRunner(root, overrides, force_sandbox=True, evaluation=meter)
     state = runner.start(

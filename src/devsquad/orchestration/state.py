@@ -13,7 +13,7 @@ from devsquad.config.settings import (
     Role,
     Workflow,
 )
-from devsquad.models.architecture import Architecture
+from devsquad.models.architecture import Architecture, PlannedArchitecture
 from devsquad.models.base import Model, Text
 from devsquad.models.implementation import Implementation
 from devsquad.models.review import Review
@@ -41,6 +41,9 @@ class Step(StrEnum):
     EVALUATE = "evaluate"
 
 
+Decision = Literal["reinspect", "accepted", "revise", "repeated", "limit"]
+
+
 class Attempt(Model):
     qa_seconds: Seconds | None = None
     ticket: str
@@ -50,9 +53,22 @@ class Attempt(Model):
     plan: TestPlan
     report: TestReport
     review: Review
+    source_revision: str | None = None
+    decision: Decision | None = None
+
+    @property
+    def passed(self) -> bool:
+        return (
+            self.report.revision == self.revision
+            and self.report.execution_error is None
+            and self.report.outcome == "PASSED"
+            and self.review.verdict == "APPROVED"
+        )
 
 
 class Run(Model):
+    # Checkpoints predating ticket plans have no execution version.
+    execution_version: Literal[1, 2] = 1
     id: Annotated[str, Field(pattern="^[0-9a-f]{32}$")] = Field(
         default_factory=lambda: uuid4().hex
     )
@@ -73,7 +89,7 @@ class Run(Model):
     tickets: list[Ticket] = Field(default_factory=list)
     index: int = Field(default=0, ge=0)
     cycle: int = Field(default=0, ge=0)
-    architecture: Architecture | None = None
+    architecture: PlannedArchitecture | Architecture | None = None
     implementation: Implementation | None = None
     attempts: list[Attempt] = Field(default_factory=list)
     manifest: dict[str, str] = Field(default_factory=dict)
