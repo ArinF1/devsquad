@@ -19,7 +19,7 @@ from devsquad.models.implementation import Implementation
 from devsquad.models.review import Review
 from devsquad.models.task import Ticket
 from devsquad.models.telemetry import Seconds, Telemetry
-from devsquad.models.testing import TestPlan, TestReport
+from devsquad.models.testing import Baseline, CaseOutcome, TestPlan, TestReport
 
 
 class Status(StrEnum):
@@ -35,6 +35,7 @@ class Status(StrEnum):
 class Step(StrEnum):
     PRODUCT = "product_manager"
     ARCHITECT = "architect"
+    BASELINE = "test_baseline"
     BUILD = "backend_developer"
     WRITE = "apply_source"
     INSPECT = "qa_and_review"
@@ -69,6 +70,10 @@ class Attempt(Model):
 class Run(Model):
     # Checkpoints predating ticket plans have no execution version.
     execution_version: Literal[1, 2] = 1
+    wasi_evidence_version: Literal[1] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    baseline: Baseline | None = Field(default=None, exclude_if=lambda v: v is None)
     id: Annotated[str, Field(pattern="^[0-9a-f]{32}$")] = Field(
         default_factory=lambda: uuid4().hex
     )
@@ -116,3 +121,18 @@ class Run(Model):
     @property
     def simulated(self) -> bool:
         return ProviderName.MOCK in self.providers.values()
+
+    def previous_cases(self) -> dict[str, CaseOutcome]:
+        """Retain the original comparison and every subsequently observed identity."""
+        if self.baseline is None:
+            raise ValueError("Missing test baseline")
+        previous = (
+            {c.identity: c.outcome for c in self.baseline.suite.cases}
+            if self.baseline.suite
+            else {}
+        )
+        for attempt in self.attempts:
+            if evidence := attempt.report.evidence:
+                for case in evidence.cases:
+                    previous.setdefault(case.identity, case.outcome)
+        return previous

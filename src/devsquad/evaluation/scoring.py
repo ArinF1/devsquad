@@ -18,6 +18,7 @@ from devsquad.orchestration.state import Run, Status
 from .benchmarks import Benchmark, Identifier
 from .context import ContextReport, context_report
 from .metrics import Metrics, rate
+from .mutation import Probe
 from .verification import Check
 
 
@@ -35,6 +36,9 @@ class Outcome(StrEnum):
 
 
 class Result(Model):
+    probes: list[Probe] = Field(
+        default_factory=list, max_length=2, exclude_if=lambda v: not v
+    )
     verification_seconds: Seconds | None = None
     benchmark: Identifier
     version: int

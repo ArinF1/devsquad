@@ -102,8 +102,21 @@ def run_guest(
     return bytes(result.stdout)
 
 
-def sandbox(files: dict[str, str], cwd: Path, timeout: int) -> bytes:
-    return run_guest(files, cwd, timeout, GUEST)
+def sandbox(
+    files: dict[str, str], cwd: Path, timeout: int, program: str = GUEST
+) -> bytes:
+    return run_guest(files, cwd, timeout, program)
+
+
+def classify(report: TestReport) -> None:
+    if report.errors:
+        report.outcome = "ERROR"
+    elif report.failures or report.bugs:
+        report.outcome = "FAILED"
+    elif report.skipped or not report.passed:
+        report.outcome = "SKIPPED"
+    else:
+        report.outcome = "PASSED"
 
 
 def execute(
@@ -140,14 +153,7 @@ def execute(
             for change in plan.files:
                 if Path(change.path).stem not in discovered:
                     report.skipped.append(f"No tests discovered in {change.path}")
-        if report.errors:
-            return report
-        if report.failures or report.bugs:
-            report.outcome = "FAILED"
-        elif report.skipped or not report.passed:
-            report.outcome = "SKIPPED"
-        else:
-            report.outcome = "PASSED"
+        classify(report)
     except (SandboxTimeout, subprocess.TimeoutExpired):
         report.timed_out = True
         report.execution_error = "Test execution timed out"

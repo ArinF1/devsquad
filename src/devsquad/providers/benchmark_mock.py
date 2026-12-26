@@ -160,9 +160,32 @@ def unique(names):
 }
 
 
+REGRESSION_SCRIPTS = {
+    "refunds": Script(
+        """def split(cents, count):
+    base, extra = divmod(cents, count)
+    return [base + (i < extra) for i in range(count)]
+""",
+        "self.assertEqual(subject.split(8, 2), [4, 4])",
+        "i < extra",
+        "i >= count - extra",
+    ),
+    "slots": Script(
+        """def overlaps(a, b, c, d):
+    return a < d and c < b
+""",
+        "self.assertTrue(subject.overlaps(2, 6, 3, 5))",
+        "c < b",
+        "c <= b",
+    ),
+}
+
+
 class BenchmarkMock(Mock):
     def __init__(self, task_id: str, module: str, feature: str, incorrect: bool):
-        self.script = (SCRIPTS | MULTI_SCRIPTS | LARGE_SCRIPTS)[task_id]
+        self.script = (SCRIPTS | MULTI_SCRIPTS | LARGE_SCRIPTS | REGRESSION_SCRIPTS)[
+            task_id
+        ]
         self.module = module
         self.feature = feature
         self.incorrect = incorrect

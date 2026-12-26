@@ -85,6 +85,10 @@ Both tasks check the changed module and an unchanged caller two imports away. In
 
 The [parcel workflow](planning.md) adds one task in `--suite chain`. It makes 17 mock calls across four ordered tickets, including a correction after a real test failure. Both scenarios finish with five passing QA tests. The standard version meets all five criteria and passes 11 cases. The incorrect one meets four criteria and passes ten cases. An independent empty remote order exposes an unwanted surcharge. Use `benchmark run parcels --mock` for the individual task. A disposable benchmark retains its measured outcomes in the report. Use `plan` on an ordinary workflow for the actual design.
 
+## Regression benchmarks
+
+Use `--suite regression` or name `refunds` or `slots`. The [test evidence guide](testing.md) walks through the original case outcomes, generated checks and two targeted source variants per mock task. Each fixture adds three independent criteria and eight cases across a helper and its caller. The incorrect scenario passes two final QA cases per project, then fails four refund examples and two calendar examples. Only the original final source enters independent scoring.
+
 ## How independent checks work
 
 ```mermaid
@@ -153,6 +157,7 @@ uv run --extra qa devsquad metrics $run -w $demo --json
 | QA failure | Non-passing QA outcomes including errors and skips divided by available QA reports. Execution failures have unavailable test counts. |
 | Review rejection | Requests for changes divided by recorded inspections |
 | Test results | Per-inspection pass, failure, error and skip counts from the workflow report. Independent case outcomes are separate. |
+| Test evidence | Optional `baseline_seconds`, initial case and diagnostic counts, and `inspections[].evidence` counts by origin, comparison, discovery and weakness. An absent observation remains unavailable. |
 | Active workflow time | Monotonic seconds in graph execution including preflight and QA, accumulated over resumes. Excludes waiting for a human and subsequent independent verification. |
 | Agent time | Monotonic seconds per invocation, including validation and retries. QA and review may overlap, so their times do not add up to wall time. |
 | Provider errors and invalid responses | Failed generation attempts including timeouts, and separately responses that fail structured validation. Preflight can fail before any generation. |

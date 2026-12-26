@@ -103,6 +103,17 @@ $design.plans[0]
 
 The [planning walkthrough](docs/planning.md) follows four tickets, a failing regression test and a correction. Run `uv run --extra qa devsquad benchmark run --mock --suite chain` to try it in a disposable project.
 
+## Did the tests catch the change?
+
+New WASI workflows record individual cases before the first source change and at each inspection. Use `metrics` for counts and `test_report.json` for local case details. A passing test that never called the project deserves a closer look. See [test evidence](docs/testing.md) for the limits of that signal.
+
+```powershell
+uv run --extra qa devsquad benchmark run --mock --suite regression
+uv run --extra qa devsquad benchmark run --mock --suite regression --scenario incorrect
+```
+
+In the second command both faulty projects pass QA. Independent cases expose misplaced refund cents and a calendar conflict at a shared endpoint. Expect exit 1. The reports also show which small source changes the QA tests detected.
+
 ## Limit and measure a run
 
 [Provider telemetry](docs/provider-telemetry.md) tracks each attempt, including retries, rejected responses and failed work. Try the following in a fresh copy. The demo needs five calls. The four-call limit stops it during inspection with exit code 1 and stays exhausted on resume.

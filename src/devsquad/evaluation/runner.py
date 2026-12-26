@@ -21,6 +21,7 @@ from devsquad.tools.workspace import digest, safe_child
 
 from .benchmarks import Benchmark
 from .metrics import measure
+from .mutation import probe
 from .scoring import Evaluation, Outcome, Result, score, summarize, workflow_outcome
 from .storage import source_revision
 from .verification import verify
@@ -76,6 +77,10 @@ def _run_task(
         raise SquadError("Benchmark workspace changed")
     targets = {p: files[p] for p in task.targets if p in files}
     result.source_digest = digest(targets)
+    if provider == ProviderName.MOCK and (
+        evidence := state.attempts[-1].report.evidence
+    ):
+        result.probes = probe(task, files, evidence, meter.check_time)
     started = perf_counter()
     try:
         result.checks = verify(task, targets, meter.check_time)

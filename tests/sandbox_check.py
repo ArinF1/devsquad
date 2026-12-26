@@ -68,6 +68,12 @@ def test_actual_failure_drives_a_fix(tmp_path):
     assert len(first.report.failures) == 2
     assert second.report.passed == 2 and first.revision != second.revision
     assert (tmp_path / SOURCE.path).read_text() == SOURCE.content
+    assert state.baseline.suite is None
+    assert [c.origin for c in first.report.evidence.cases] == ["proposed"] * 2
+    assert all(
+        c.origin == "earlier" and c.before == "failed" and c.outcome == "passed"
+        for c in second.report.evidence.cases
+    )
 
 
 def test_real_benchmarks_reject_bad_code_even_after_green_qa():
@@ -322,6 +328,12 @@ def test_parcel_chain_revises_then_grades_only_final_behavior(monkeypatch):
         assert {c.outcome for c in result.checks} <= {"passed", "mismatch"}
         metrics = result.metrics
         assert metrics.tickets_completed == 4 and metrics.revisions == 1
+        assert metrics.baseline_cases == 1 and metrics.baseline_failures == 0
+        assert metrics.inspections[1].evidence.introduced == 1
+        assert [
+            (a.evidence.existing, a.evidence.earlier, a.evidence.proposed)
+            for a in metrics.inspections
+        ] == [(1, 0, 1), (1, 1, 1), (1, 2, 0), (1, 2, 1), (1, 3, 1)]
         assert metrics.retries == 0 and metrics.usage.total.calls == 17
         assert [(a.ticket, a.cycle, a.qa, a.passed) for a in metrics.inspections] == [
             ("zone", 0, "PASSED", 2),
@@ -418,3 +430,157 @@ def test_interrupted_parcel_revision_resumes_with_pending_approvals(tmp_path):
     assert resumed.attempts[:2] == state.attempts
     assert measure(resumed).human_decisions == len(set(codes)) == len(codes) == 9
     assert measure(resumed).usage.total.calls == 18
+
+
+def test_real_weak_execution_and_discovery():
+    from devsquad.evaluation.metrics import counts
+    from devsquad.tools import evidence
+
+    tests = FileChange(
+        path="tests/test_surface.py",
+        content="""import unittest
+from sample import double
+
+class Cases(unittest.TestCase):
+    def test_constant(self): self.assertTrue(True)
+    def test_empty(self): pass
+    def test_unused(self): double(3)
+    def test_real(self): self.assertEqual(double(3), 6)
+    @unittest.skip('later')
+    def test_later(self): pass
+    @unittest.expectedFailure
+    def test_known(self): self.fail()
+    def test_sub(self):
+        for n in (1, 2):
+            with self.subTest(n=n):
+                self.assertEqual(double(n), 42)
+""",
+    )
+    empty = FileChange(path="tests/test_empty.py", content="# no tests")
+    plan = testing.TestPlan(
+        files=[tests, empty], checks=["Cases.test_real", "Cases.test_unknown"], bugs=[]
+    )
+    repo = {"src/sample.py": "def double(n): return n*2"}
+    report = evidence.inspect(repo, plan, "revision", 10, set(), {})
+    assert report.outcome == "FAILED" and report.passed == 4
+    assert len(report.failures) == 2 and len(report.skipped) == 3
+    data = report.evidence
+    assert data.undiscovered == [empty.path] and data.linked_checks == {
+        1: "test_surface.Cases.test_real"
+    }
+    assert counts(data, 2).weak == 3
+    assert {case.name for case in data.cases if case.weak} == {
+        "Cases.test_empty",
+        "Cases.test_unused",
+        "Cases.test_constant",
+    }
+    assert {case.name for case in data.cases if case.outcome == "skipped"} == {
+        "Cases.test_known",
+        "Cases.test_later",
+    }
+    assert (
+        evidence.inspect(
+            repo,
+            testing.TestPlan(files=[empty], checks=["claim"], bugs=[]),
+            "revision",
+            10,
+            set(),
+            {},
+        ).outcome
+        == "SKIPPED"
+    )
+
+
+def test_baseline_import_error_and_fixture_error_are_not_passing_cases():
+    from devsquad.tools.evidence import baseline
+
+    files = {
+        "tests/test_import.py": "import missing_library",
+        "tests/test_setup.py": """import unittest
+class Broken(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): raise RuntimeError("unavailable")
+    def test_value(self): pass
+""",
+    }
+    initial = baseline(files, 10)
+    assert len(initial.suite.errors) == 2 and not initial.suite.cases
+
+
+def test_regression_probes_and_independent_cases(monkeypatch, tmp_path):
+    from devsquad.evaluation import verification
+    from devsquad.evaluation.regression import REGRESSION
+    from devsquad.evaluation.runner import evaluate
+    from devsquad.evaluation.storage import EvaluationStore
+    from devsquad.providers.benchmark_mock import BenchmarkMock
+    from devsquad.tools import testing as executor
+
+    tasks = list(REGRESSION.values())
+    generate = BenchmarkMock.generate
+    run = verification.run_guest
+    sandbox = executor.sandbox
+    seen = []
+    mounts = []
+
+    def prompt(self, request):
+        text = request.render()
+        assert all(g.description not in text for t in tasks for g in t.criteria)
+        assert "[17,5]" not in text and "[41,46,19,41]" not in text
+        return generate(self, request)
+
+    def guest(files, cwd, timeout, program, stdin):
+        assert "expected" not in program
+        mounts.append(set(files))
+        return run(files, cwd, timeout, program, stdin)
+
+    def observe(files, cwd, timeout, program):
+        assert not list(cwd.iterdir())
+        assert set(files) <= set().union(
+            *(t.starters for t in tasks), {"tests/test_smoke.py"}
+        )
+        seen.append((cwd, timeout, files.copy()))
+        return sandbox(files, cwd, timeout, program)
+
+    monkeypatch.setattr(BenchmarkMock, "generate", prompt)
+    monkeypatch.setattr(verification, "run_guest", guest)
+    monkeypatch.setattr(executor, "sandbox", observe)
+    store = EvaluationStore(tmp_path)
+    for scenario in ("standard", "incorrect"):
+        seen.clear()
+        mounts.clear()
+        report = evaluate(tasks, scenario=scenario)
+        store.save(report)
+        assert store.load(report.id) == report
+        assert len({d for d, _, _ in seen}) == len(seen) == 8
+        assert all(not d.exists() for d, _, _ in seen)
+        assert mounts == [
+            t.required(g) for t in tasks for g in t.criteria for _ in g.cases
+        ]
+        assert report.results[0].metrics.inspections[0].evidence.recovered == 1
+        for i, (task, result) in enumerate(zip(tasks, report.results, strict=True)):
+            original, control, first, second = seen[i * 4 : i * 4 + 4]
+            assert original[2] == task.starters
+            for variant in (first, second):
+                assert variant[1] == 5 and variant[2].keys() == control[2].keys()
+                assert {p for p, v in variant[2].items() if v != control[2][p]} == {
+                    task.filename
+                }
+            assert [p.outcome for p in result.probes] == ["killed", "survived"]
+            inspection = result.metrics.inspections[0]
+            assert inspection.qa == "PASSED" and inspection.passed == 2
+            assert (
+                inspection.evidence.weak == 0 and inspection.evidence.linked_checks == 1
+            )
+            assert inspection.evidence.proposed == inspection.evidence.existing == 1
+            assert result.outcome == (
+                "success" if scenario == "standard" else "incorrect"
+            )
+            assert result.criteria_met == (3 if scenario == "standard" else 1)
+            assert [
+                j for j, c in enumerate(result.checks, 1) if c.outcome == "mismatch"
+            ] == ([] if scenario == "standard" else [[4, 5, 6, 7], [4, 7]][i])
+            assert all(c.outcome in ("passed", "mismatch") for c in result.checks)
+            assert (
+                "test_integer" not in result.model_dump_json()
+                and "test_smoke.py" not in result.model_dump_json()
+            )

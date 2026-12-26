@@ -22,9 +22,11 @@ uv run --extra qa devsquad benchmark run --mock --suite large --max-context-byte
 uv run --extra qa devsquad benchmark run --mock --suite large --max-context-bytes 4096 --scenario incorrect
 uv run --extra qa devsquad benchmark run --mock --suite chain
 uv run --extra qa devsquad benchmark run --mock --suite chain --scenario incorrect
+uv run --extra qa devsquad benchmark run --mock --suite regression
+uv run --extra qa devsquad benchmark run --mock --suite regression --scenario incorrect
 ```
 
-Each `--scenario incorrect` command should exit with code 1 and classify every selected task as `incorrect` (five original, two multi-module, two large or one chain). Check for actual mismatches after passing final QA. The [parcel chain](planning.md) deliberately fails an earlier inspection in both scenarios. All other commands should exit with 0. Check `$LASTEXITCODE` after each command. For large workspaces compare full and selected modes on matching definitions, scenarios, source digests and case outcomes.
+Each `--scenario incorrect` command should exit with code 1 and classify every selected task as `incorrect` (five original, two multi-module, two large, one chain or two regression). Check for actual mismatches after passing final QA. The [parcel chain](planning.md) deliberately fails an earlier inspection in both scenarios. For the [regression fixtures](testing.md), check the initial failure and both mutation results per task. All other commands should exit with 0. Check `$LASTEXITCODE` after each command. For large workspaces compare full and selected modes on matching definitions, scenarios, source digests and case outcomes.
 
 The default suite (`uv run pytest -v`) uses deterministic mock providers, scripted guest responses and local subprocesses. It needs no authenticated AI tools. The separate sandbox checks exercise mixed unittest outcomes, a correction after real QA feedback, both benchmark scenarios and a candidate attempting to forge a passing verdict. Run both suites together with the command below.
 

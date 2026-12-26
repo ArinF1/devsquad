@@ -36,7 +36,10 @@ stateDiagram-v2
     [*] --> Product
     Product --> Design
     Design --> Human: blocked
-    Design --> Build
+    Design --> Baseline: new WASI run
+    Baseline --> Build
+    Baseline --> Failed: runner unavailable
+    Design --> Build: demo or legacy
     Build --> Apply
     Apply --> AwaitSource: review requested
     AwaitSource --> Apply: approved
@@ -56,6 +59,8 @@ stateDiagram-v2
 The two waiting states represent `AWAITING_APPROVAL` at different write steps. Any step can also fail or be interrupted. A successful assessment requires a passing execution with no skipped cases or outstanding QA bugs and an approving review. The first attempt has cycle zero. With three revisions a ticket gets up to four assessed attempts. Resuming after a test runner error can repeat an inspection within the same cycle. The counter resets on the next ticket. A blocked prerequisite prevents dependent work from starting.
 
 ## Checkpoints and recovery
+
+The [test baseline](testing.md) runs once after a feasible design and before the first build for new WASI workflows. It uses the manifest-checked original snapshot, independent of agent file selection. The graph checkpoints this observation before reaching a write step. A blocked or interrupted baseline can resume at that node. Later inspections reuse it across approvals, retries and tickets. Case details stay in local state and test artifacts. Developer feedback retains the existing report diagnostics and excludes the new case records.
 
 `state.json` is authoritative. It stores the request, provider choices, workflow, optional context policy, ordered tickets, ticket index, revision counter, next step, manifest, owned paths, previous attempts, events and any current error. Resume uses the stored policy version and limit. An absent policy retains full snapshots even if the current environment enables selection. Separate artifacts expose the latest outputs for inspection. Files use temporary writes and atomic replacement. A workspace lock prevents simultaneous DevSquad writers.
 

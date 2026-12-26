@@ -91,11 +91,57 @@ class Store:
         ):
             if state.index >= len(state.tickets) or not state.architecture:
                 raise WorkspaceError("Incomplete checkpoint")
-            if state.step != Step.BUILD and not state.implementation:
+            if (
+                state.step not in (Step.BASELINE, Step.BUILD)
+                and not state.implementation
+            ):
                 raise WorkspaceError("Missing implementation")
             if state.step == Step.EVALUATE and not state.attempts:
                 raise WorkspaceError("Missing inspection")
+        if state.wasi_evidence_version and state.step not in (
+            Step.PRODUCT,
+            Step.ARCHITECT,
+            Step.BASELINE,
+        ):
+            self._check_evidence(state)
         return state
+
+    @staticmethod
+    def _check_evidence(state: Run) -> None:
+        if not state.baseline:
+            raise WorkspaceError("Missing test evidence")
+        suite = state.baseline.suite
+        seen = {c.identity for c in suite.cases} if suite else set()
+        for attempt in state.attempts:
+            report = attempt.report
+            if report.execution_error:
+                continue
+            evidence = report.evidence
+            if evidence is None:
+                raise WorkspaceError("Missing test evidence")
+            current = {c.identity for c in evidence.cases}
+            if (
+                len(current) != len(evidence.cases)
+                or set(evidence.missing) != seen - current
+                or report.passed != sum(c.outcome == "passed" for c in evidence.cases)
+                or (
+                    report.outcome == "PASSED"
+                    and (
+                        not current
+                        or report.passed != len(current)
+                        or evidence.missing
+                        or evidence.undiscovered
+                        or report.errors
+                        or report.failures
+                        or report.bugs
+                        or report.skipped
+                        or not {f.path for f in attempt.plan.files}
+                        <= {c.path for c in evidence.cases}
+                    )
+                )
+            ):
+                raise WorkspaceError("Inconsistent test evidence")
+            seen.update(current)
 
     def save(self, state: Run) -> None:
         root = self.directory(state.id)
@@ -112,6 +158,8 @@ class Store:
             write("architecture.md", state.architecture.markdown())
         if state.implementation:
             write("implementation.json", state.implementation.model_dump_json(indent=2))
+        if state.baseline:
+            write("test_baseline.json", state.baseline.model_dump_json(indent=2))
         if state.attempts:
             last = state.attempts[-1]
             write("test_report.json", last.report.model_dump_json(indent=2))

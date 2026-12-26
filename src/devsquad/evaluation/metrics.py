@@ -10,7 +10,8 @@ from devsquad.budgets import Balance, balance
 from devsquad.config.settings import ContextPolicy, ProviderName, Role
 from devsquad.models.architecture import PlannedArchitecture
 from devsquad.models.base import Model
-from devsquad.models.telemetry import AgentCall, CallResult, Seconds
+from devsquad.models.telemetry import AgentCall, CallResult, Count, Seconds
+from devsquad.models.testing import Evidence
 from devsquad.orchestration.state import Decision, Run, Status
 
 from .context import ContextReport, context_report
@@ -20,7 +21,45 @@ def rate(count: int, total: int) -> float | None:
     return count / total if total else None
 
 
+class EvidenceCounts(Model):
+    existing: Count
+    earlier: Count
+    proposed: Count
+    introduced: Count
+    preexisting: Count
+    uncompared: Count
+    recovered: Count
+    missing: Count
+    undiscovered: Count
+    weak: Count
+    linked_checks: Count
+    claims: Count
+
+
+def counts(evidence: Evidence, claims: int) -> EvidenceCounts:
+    cases = evidence.cases
+    bad = {"failed", "error"}
+    failing = [c for c in cases if c.outcome in bad]
+    return EvidenceCounts(
+        existing=sum(c.origin == "existing" for c in cases),
+        earlier=sum(c.origin == "earlier" for c in cases),
+        proposed=sum(c.origin == "proposed" for c in cases),
+        introduced=sum(c.before == "passed" for c in failing),
+        preexisting=sum(c.before in bad for c in failing),
+        uncompared=sum(c.before in (None, "skipped") for c in failing),
+        recovered=sum(c.before in bad and c.outcome == "passed" for c in cases),
+        missing=len(evidence.missing),
+        undiscovered=len(evidence.undiscovered),
+        weak=sum(c.weak for c in cases),
+        linked_checks=len(evidence.linked_checks),
+        claims=claims,
+    )
+
+
 class Inspection(Model):
+    evidence: EvidenceCounts | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     decision: Decision | None = Field(default=None, exclude_if=lambda v: v is None)
     qa_seconds: Seconds | None = None
     ticket: str
@@ -74,6 +113,15 @@ def breakdown(calls: list[AgentCall], providers: dict[Role, ProviderName]) -> Br
 
 
 class Metrics(Model):
+    baseline_seconds: Seconds | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    baseline_cases: Count | None = Field(default=None, exclude_if=lambda v: v is None)
+    baseline_failures: Count | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    baseline_errors: Count | None = Field(default=None, exclude_if=lambda v: v is None)
+    baseline_skipped: Count | None = Field(default=None, exclude_if=lambda v: v is None)
     plan_status: Literal["blocked", "provisional"] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
@@ -117,6 +165,9 @@ def measure(run: Run) -> Metrics:
         available = report.execution_error is None
         inspections.append(
             Inspection(
+                evidence=counts(report.evidence, len(report.checks))
+                if available and report.evidence
+                else None,
                 decision=attempt.decision,
                 qa_seconds=attempt.qa_seconds,
                 ticket=attempt.ticket,
@@ -162,6 +213,13 @@ def measure(run: Run) -> Metrics:
         ),
         intervention_required=run.status in (Status.PENDING, Status.HUMAN),
     )
+    if run.baseline:
+        metrics.baseline_seconds = run.baseline.seconds
+        if suite := run.baseline.suite:
+            metrics.baseline_cases = len(suite.cases)
+            metrics.baseline_failures = len(suite.failures)
+            metrics.baseline_errors = len(suite.errors)
+            metrics.baseline_skipped = len(suite.skipped)
     if isinstance(run.architecture, PlannedArchitecture):
         metrics.plan_status = "blocked" if run.architecture.blocked else "provisional"
     if run.telemetry is not None:

@@ -253,6 +253,26 @@ Large mandatory targets appeared 8/8 times per scenario in all three modes. The 
 
 The [new parcel task](planning.md) has no historical baseline. The 17 calls include two shared planning calls and five rounds of development, QA and review. One round corrects a real regression. Independent results were 11/11 and 10/11 after five final QA passes in both scenarios. Across ten distinct tasks the standard versions passed 73 cases and 32 criteria. Independent mismatches caught all ten faulty versions. These are scripted proposals. The measurements cannot establish live reasoning quality, latency, usage or cost.
 
+## Verification measurements
+
+The [case evidence](testing.md) stays outside the role inputs. With the locked QA environment and Windows Python 3.12.13, both scenarios matched the ticket planning table above for every role, including the parcel correction. The ten original definition and final source digests, inspection outcomes and independent cases matched the controls at `262bfe2` in each scenario and mode. Large mandatory appearances stayed at 8/8 per scenario, broader appearances at 56/56 in full and at 3,200 and 50/56 standard or 48/56 incorrect at 4,096.
+
+| Regression suite | Calls | Product | Architect | Developer | QA | Review | Prompt bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Standard | 10 | 4,138 | 9,996 | 7,689 | 8,162 | 8,166 | 38,151 |
+| Incorrect | 10 | 4,138 | 9,996 | 7,689 | 8,172 | 8,176 | 38,171 |
+
+Across all five suites, counting each large task once, the twelve standard projects passed 89/89 cases and 38/38 criteria. Independent mismatches caught all twelve faulty versions after passing final QA.
+
+Each new fixture incurred one baseline and two mutation guests in addition to the usual QA guest. These are elapsed seconds from one run of each scenario with other checks running concurrently.
+
+| Task | Baseline standard / incorrect | QA standard / incorrect | Both probes combined standard / incorrect |
+| --- | ---: | ---: | ---: |
+| Refunds | 3.519 / 3.217 | 0.351 / 0.235 | 0.721 / 0.710 |
+| Slots | 0.207 / 0.344 | 0.241 / 0.361 | 0.549 / 0.581 |
+
+The first guest in each command pays runtime startup costs. The baseline can move this cost out of QA. Compare whole runs as well as stage timings. Baseline time is part of workflow time. Probe time is part of evaluation duration, separate from independent verification. Each pair yielded one kill and one survivor. These scripted examples give no estimate of real provider quality or cost.
+
 ## Provider context, tokenization and caching
 
 One earlier Codex CLI calculator experiment passed six independent cases. Of 55,280 reported tokens, 52,310 were input (94.6%), including 24,192 cached tokens. QA reported the largest input and output. Even the Product Manager used 9,712 input tokens. The saved version-2 report lacks local prompt measurements and a model identifier. No historical prompt sizes can be inferred from this run. The mock baseline does **not** demonstrate a live token, cost, latency or reliability improvement.

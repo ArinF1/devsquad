@@ -35,11 +35,18 @@ def scripted_guest(monkeypatch):
         "sandbox",
         lambda *_: json.dumps(
             {
-                "passed": 1,
+                "cases": [
+                    {
+                        "module": "test_smoke",
+                        "name": "Smoke.test_example",
+                        "outcome": "passed",
+                        "assertion": True,
+                        "source_call": True,
+                    }
+                ],
                 "failures": [],
                 "skipped": [],
                 "errors": [],
-                "modules": ["test_smoke"],
             }
         ).encode(),
     )
@@ -155,7 +162,7 @@ def test_revision_exhaustion_requires_human(monkeypatch):
         testing,
         "sandbox",
         lambda *_: (
-            b'{"passed":0,"failures":["defect"],"errors":[],"skipped":[],"modules":["test_smoke"]}'
+            b'{"cases":[{"module":"test_smoke","name":"Smoke.test_example","outcome":"failed","assertion":true,"source_call":true}],"failures":["defect"],"errors":[],"skipped":[]}'
         ),
     )
     report = runner.evaluate([TASK])

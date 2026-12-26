@@ -16,6 +16,7 @@ from devsquad.errors import (
     ContextLimit,
     ProviderError,
     ProviderTimeout,
+    SandboxTimeout,
     SquadError,
     WorkspaceError,
 )
@@ -27,6 +28,7 @@ from devsquad.providers.diagnostics import check_providers, provider
 from devsquad.providers.process import CLIProvider
 from devsquad.repository.models import Profile
 from devsquad.repository.storage import knowledge
+from devsquad.tools import evidence
 from devsquad.tools.testing import execute
 from devsquad.tools.workspace import (
     Workspace,
@@ -79,8 +81,12 @@ class WorkflowRunner:
         if settings.context_policy and settings.context_policy.version != 2:
             raise WorkspaceError("New runs require context policy version 2.")
         with self.store.lock():
+            providers = settings.providers(override)
             state = Run(
                 execution_version=2,
+                wasi_evidence_version=1
+                if self.force_sandbox or providers[Role.QA] != ProviderName.MOCK
+                else None,
                 telemetry=Telemetry(schema_version=3),
                 codex=settings.codex,
                 budget=settings.budget,
@@ -88,7 +94,7 @@ class WorkflowRunner:
                 request=request,
                 workflow=settings.workflow,
                 context_policy=settings.context_policy,
-                providers=settings.providers(override),
+                providers=providers,
                 allow_edits=allow_edits,
                 review_changes=review_changes,
                 manifest=manifest(self.workspace.snapshot()),
@@ -283,7 +289,7 @@ class WorkflowRunner:
                 state.failure = exc.kind
             elif isinstance(exc, ContextLimit):
                 state.failure = "context_limit"
-            elif isinstance(exc, ProviderTimeout):
+            elif isinstance(exc, (ProviderTimeout, SandboxTimeout)):
                 state.failure = "timeout"
             elif isinstance(exc, ProviderError):
                 state.failure = "provider_failure"
@@ -400,6 +406,10 @@ class WorkflowRunner:
                         recorder=recorder,
                         selection=selection,
                     )
+                s.step = Step.BASELINE if s.wasi_evidence_version else Step.BUILD
+            case Step.BASELINE:
+                team.qa.require("unittest")
+                s.baseline = evidence.baseline(repo, s.workflow.timeout_seconds)
                 s.step = Step.BUILD
             case Step.BUILD:
                 assert s.architecture
@@ -425,7 +435,8 @@ class WorkflowRunner:
                         ],
                         feedback=[
                             team.Feedback(
-                                report=a.report,
+                                # Private case identities and profiling stay out of role inputs.
+                                report=a.report.model_copy(update={"evidence": None}),
                                 review=a.review,
                                 actions=actions(a) if planned else [],
                                 prior_files=[f.path for f in a.implementation.files]
@@ -534,15 +545,24 @@ class WorkflowRunner:
         team.qa.require("test_proposal")
         team.qa.require("unittest")
         self.workspace.preflight(plan.files, repo, set(s.owned), s.allow_edits, qa=True)
-        tests = {edit.path: edit.content for edit in plan.files}
         started = perf_counter()
-        report = execute(
-            repo | tests,
-            plan,
-            context.revision,
-            s.workflow.timeout_seconds,
-            s.providers[Role.QA] == ProviderName.MOCK and not self.force_sandbox,
-        )
+        if s.wasi_evidence_version:
+            report = evidence.inspect(
+                repo,
+                plan,
+                context.revision,
+                s.workflow.timeout_seconds,
+                set(s.owned),
+                s.previous_cases(),
+            )
+        else:
+            report = execute(
+                proposed_files(repo, plan.files),
+                plan,
+                context.revision,
+                s.workflow.timeout_seconds,
+                s.providers[Role.QA] == ProviderName.MOCK and not self.force_sandbox,
+            )
         attempt = Attempt(
             qa_seconds=perf_counter() - started,
             ticket=s.current.id,

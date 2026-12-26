@@ -28,8 +28,9 @@ from devsquad.evaluation.benchmarks import BENCHMARKS
 from devsquad.evaluation.chain import CHAIN
 from devsquad.evaluation.context import ContextReport, Timing, context_report
 from devsquad.evaluation.large_workspace import LARGE_WORKSPACE
-from devsquad.evaluation.metrics import measure
+from devsquad.evaluation.metrics import EvidenceCounts, measure
 from devsquad.evaluation.multi_module import MULTI_MODULE
+from devsquad.evaluation.regression import REGRESSION
 from devsquad.evaluation.runner import evaluate
 from devsquad.evaluation.scoring import Evaluation, Outcome, compare
 from devsquad.evaluation.storage import EvaluationStore
@@ -45,8 +46,9 @@ SUITES = {
     "multi": MULTI_MODULE,
     "large": LARGE_WORKSPACE,
     "chain": CHAIN,
+    "regression": REGRESSION,
 }
-Suite = Literal["original", "multi", "large", "chain"]
+Suite = Literal["original", "multi", "large", "chain", "regression"]
 
 
 def percent(value: float | None) -> str:
@@ -254,6 +256,28 @@ def list_benchmarks(json_output: JsonOutput = False, suite: Suite = "original") 
     console.print(table)
 
 
+def evidence_summary(e: EvidenceCounts) -> str:
+    parts = [
+        f"Cases {e.existing} existing, {e.earlier} earlier QA, {e.proposed} new",
+        f"QA names linked {e.linked_checks}/{e.claims}",
+    ]
+    if e.introduced or e.preexisting or e.uncompared:
+        parts.append(
+            f"Failures and errors {e.introduced} new, {e.preexisting} prior, {e.uncompared} without comparison"
+        )
+    if e.recovered:
+        parts.append(f"{e.recovered} previously failing now pass")
+    if e.missing or e.undiscovered:
+        parts.append(
+            f"Check discovery for {e.missing} missing cases and {e.undiscovered} empty proposals"
+        )
+    if e.weak:
+        parts.append(
+            f"Inspect {e.weak} weak passes for missing assertions or project calls"
+        )
+    return " | ".join(parts)
+
+
 def display(report: Evaluation, json_output: bool) -> None:
     if json_output:
         typer.echo(report.model_dump_json())
@@ -292,6 +316,16 @@ def display(report: Evaluation, json_output: bool) -> None:
         )
         if result.reason:
             notes.append(f"{result.benchmark} | {result.reason}")
+        if result.metrics:
+            for item in result.metrics.inspections:
+                if item.evidence:
+                    notes.append(
+                        f"{result.benchmark} {item.ticket} r{item.cycle} | {evidence_summary(item.evidence)}"
+                    )
+        for index, probe in enumerate(result.probes, 1):
+            notes.append(
+                f"{result.benchmark} variant {index} | {probe.outcome} {probe.reason or ''} | {seconds(probe.seconds)}"
+            )
         for check in result.checks:
             if check.outcome != "passed":
                 notes.append(
@@ -371,7 +405,7 @@ def run_benchmarks(
             }
             if task not in catalog:
                 raise SquadError(
-                    "Unknown task. Use benchmark list with --suite original, multi, large or chain"
+                    "Unknown task. Use benchmark list with --suite original, multi, large, chain or regression"
                 )
             tasks = [catalog[task]]
         else:
@@ -556,6 +590,14 @@ def metrics(
                     call.role, seconds(call.duration_seconds), ", ".join(call.attempts)
                 )
             console.print(calls)
+        if data.baseline_seconds is not None:
+            console.print(
+                "Initial tests",
+                seconds(data.baseline_seconds),
+                "No matching files"
+                if data.baseline_cases is None
+                else f"{data.baseline_cases} cases, {data.baseline_failures} failures, {data.baseline_errors} errors, {data.baseline_skipped} skipped",
+            )
         for i in data.inspections:
             console.print(
                 i.ticket,
@@ -570,3 +612,5 @@ def metrics(
                 console.print(
                     f"{i.passed} passed, {i.failed} failed, {i.errors} errors, {i.skipped} skipped"
                 )
+            if i.evidence:
+                console.print(evidence_summary(i.evidence))

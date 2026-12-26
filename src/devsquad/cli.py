@@ -5,7 +5,7 @@ from typing import Annotated
 import typer
 from rich.table import Table
 
-from devsquad.benchmark_cli import benchmark, metrics
+from devsquad.benchmark_cli import benchmark, evidence_summary, metrics
 from devsquad.cli_common import (
     JsonOutput,
     MaxCalls,
@@ -21,7 +21,7 @@ from devsquad.cli_common import (
 )
 from devsquad.config.settings import ProviderName
 from devsquad.errors import WorkspaceError
-from devsquad.evaluation.metrics import measure
+from devsquad.evaluation.metrics import counts, measure
 from devsquad.orchestration.graph import WorkflowRunner
 from devsquad.orchestration.routing import actions
 from devsquad.orchestration.state import Run, Status, Step
@@ -63,6 +63,15 @@ def summary(state: Run) -> None:
             f"{report.passed} passed, {len(report.failures)} failed, {len(report.errors)} errors, "
             f"{len(report.skipped)} skipped | Code review {attempt.review.verdict}"
         )
+        if report.evidence:
+            console.print(evidence_summary(counts(report.evidence, len(report.checks))))
+            for case in report.evidence.cases:
+                if case.weak:
+                    console.print(
+                        "Review test",
+                        case.identity,
+                        "in test_report.json or state.json",
+                    )
         for issue in report.failures + report.errors + report.skipped + report.bugs:
             console.print(issue)
         for finding in attempt.review.findings:
