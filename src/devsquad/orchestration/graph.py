@@ -1,4 +1,3 @@
-import hashlib
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -35,6 +34,7 @@ from devsquad.tools.testing import execute
 from devsquad.tools.workspace import (
     Workspace,
     check_text,
+    content_hash,
     digest,
     is_test,
     proposed_files,
@@ -50,9 +50,25 @@ from .storage import Store
 
 
 def manifest(files: dict[str, str]) -> dict[str, str]:
-    return {
-        path: hashlib.sha256(data.encode()).hexdigest() for path, data in files.items()
-    }
+    return {path: content_hash(data) for path, data in files.items()}
+
+
+def source_digest(files: dict[str, str]) -> str:
+    return digest({p: text for p, text in files.items() if not is_test(p)})
+
+
+def check_revision(state: Run, files: dict[str, str]) -> None:
+    if state.step != Step.EVALUATE:
+        return
+    # QA cannot replace tests. Exclude only new files from a partially published
+    # batch after the manifest check has verified their exact contents.
+    inspected = {p: text for p, text in files.items() if p in state.manifest}
+    attempt = state.attempts[-1]
+    if digest(inspected) != attempt.revision or (
+        attempt.source_revision is not None
+        and source_digest(inspected) != attempt.source_revision
+    ):
+        raise WorkspaceError("Inspection does not match the saved revision")
 
 
 class WorkflowRunner:
@@ -134,6 +150,13 @@ class WorkflowRunner:
                 Status.REJECTED,
             ):
                 return state
+            if state.step == Step.EVALUATE:
+                # Check the binding before provider preflight or a new checkpoint.
+                # Leave external drift and partially written files to the writer.
+                files = self.workspace.snapshot()
+                original = {p: text for p, text in files.items() if p in state.manifest}
+                if manifest(original) == state.manifest:
+                    check_revision(state, original)
             if state.status == Status.RUNNING and state.telemetry:
                 # The process vanished between commits. The last interval is unknowable.
                 state.telemetry.duration_complete = False
@@ -154,16 +177,29 @@ class WorkflowRunner:
             files = self.workspace.snapshot()
             if manifest(files) != state.manifest:
                 raise WorkspaceError("Workspace changed since proposal")
+            check_revision(state, files)
             self.workspace.validate(changes, state.step == Step.EVALUATE)
             return proposal_id(state, changes), preview(files, changes)
 
     def decide(self, run_id: str, code: str, *, approve: bool) -> Run:
         with self.store.lock():
             state = self.store.load(run_id)
-            if proposal_id(state, pending_changes(state)) != code:
+            changes = pending_changes(state)
+            if proposal_id(state, changes) != code:
                 raise WorkspaceError("Proposal ID mismatch. Review the current diff")
-            if approve and manifest(self.workspace.snapshot()) != state.manifest:
-                raise WorkspaceError("Workspace changed since proposal")
+            if approve:
+                files = self.workspace.snapshot()
+                if manifest(files) != state.manifest:
+                    raise WorkspaceError("Workspace changed since proposal")
+                check_revision(state, files)
+                self.workspace.preflight(
+                    changes,
+                    files,
+                    set(state.owned),
+                    state.allow_edits,
+                    state.step == Step.EVALUATE,
+                )
+                proposed_files(files, changes)
             decision = "approved" if approve else "rejected"
             state.events.append(
                 f"{datetime.now(UTC).isoformat()} {decision} {state.step} {code}"
@@ -375,6 +411,7 @@ class WorkflowRunner:
                 expected[edit.path] = actual[edit.path]
         if expected != actual:
             raise WorkspaceError("Workspace changed since checkpoint")
+        check_revision(state, files)
         updated = proposed_files(files, changes)
         if state.review_changes and state.approved_proposal != proposal_id(
             state, changes
@@ -643,11 +680,7 @@ class WorkflowRunner:
             plan=plan,
             report=report,
             review=verdict,
-            source_revision=digest(
-                {p: text for p, text in repo.items() if not is_test(p)}
-            )
-            if s.execution_version == 2
-            else None,
+            source_revision=source_digest(repo) if s.execution_version == 2 else None,
         )
         assess(s, attempt)
         s.attempts.append(attempt)

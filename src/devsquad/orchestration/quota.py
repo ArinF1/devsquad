@@ -11,17 +11,21 @@ from devsquad.models.telemetry import CallResult
 from .state import Run, Status, Step
 
 
+def provider_roles(step: Step) -> set[Role]:
+    return {
+        Step.PRODUCT: {Role.PRODUCT},
+        Step.ARCHITECT: {Role.ARCHITECT},
+        Step.BUILD: {Role.DEVELOPER},
+        Step.INSPECT: {Role.QA, Role.REVIEW},
+    }.get(step, set())
+
+
 def validate_pause(state: Run) -> None:
     if state.status != Status.QUOTA:
         if state.quota or state.quota_start is not None:
             raise WorkspaceError("Unexpected quota notice")
         return
-    expected = {
-        Step.PRODUCT: {Role.PRODUCT},
-        Step.ARCHITECT: {Role.ARCHITECT},
-        Step.BUILD: {Role.DEVELOPER},
-        Step.INSPECT: {Role.QA, Role.REVIEW},
-    }.get(state.step, set())
+    expected = provider_roles(state.step)
     notices = {n.role: n for n in state.quota}
     if (
         not notices

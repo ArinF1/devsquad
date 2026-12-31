@@ -230,9 +230,11 @@ def test_missing_acceptance_blocks_dependent_on_restart(tmp_path):
     state.budget = Budget()
     state.attempts.clear()
     runner.store.checkpoint(state)
-    result = WorkflowRunner(tmp_path).resume(state.id)
-    assert result.status == Status.FAILED and "prerequisite" in result.error
-    assert measure(result).usage.total.calls == 5
+    before = (runner.store.directory(state.id) / "state.json").read_bytes()
+    with pytest.raises(WorkspaceError, match="ticket or revision history"):
+        WorkflowRunner(tmp_path).resume(state.id)
+    assert (runner.store.directory(state.id) / "state.json").read_bytes() == before
+    assert measure(state).usage.total.calls == 5
 
 
 def test_repeated_failure_never_unblocks_later_work(tmp_path):
@@ -341,8 +343,11 @@ def test_mismatched_inspection_cannot_publish_tests(tmp_path):
     code, _ = runner.diff(state.id)
     pending = runner.decide(state.id, code, approve=True)
     assert pending.step == Step.EVALUATE
+    code, _ = runner.diff(state.id)
     pending.attempts[-1].report.revision = "different"
     runner.store.checkpoint(pending)
-    code, _ = runner.diff(state.id)
-    state = runner.decide(state.id, code, approve=True)
-    assert state.status == Status.FAILED and not (tmp_path / TEST.path).exists()
+    with pytest.raises(WorkspaceError, match="inspection"):
+        runner.diff(state.id)
+    with pytest.raises(WorkspaceError, match="inspection"):
+        runner.decide(state.id, code, approve=True)
+    assert not (tmp_path / TEST.path).exists()

@@ -253,6 +253,8 @@ retries = 1
 
 ### Inspect or resume
 
+Check [checkpoint recovery](docs/checkpoints.md) for the next step, supported older formats and how to handle a partial write or inconsistent saved state.
+
 If a trusted adapter reports exhausted quota, the run pauses at the unfinished step. Inspect the affected roles, reset time if known and consumption before choosing to resume. QA and Review repeat together. [Try quota recovery offline](docs/quota-recovery.md) with a synthetic adapter. The bundled Codex and Claude Code adapters currently have no verified quota mapping.
 
 ```powershell

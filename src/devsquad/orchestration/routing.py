@@ -1,6 +1,6 @@
 from langgraph.graph import END
 
-from .state import Attempt, Run, Status, Step
+from .state import Attempt, Decision, Run, Status, Step
 
 
 def route(state: Run) -> str:
@@ -30,11 +30,16 @@ def assess(state: Run, attempt: Attempt) -> None:
         attempt.cycle,
     ) != (state.current.id, state.cycle):
         raise ValueError("Mismatched revision")
+    attempt.decision = decision(state, attempt)
+
+
+def decision(state: Run, attempt: Attempt) -> Decision:
+    """Derive the same decision during inspection and read-only recovery."""
     if attempt.report.execution_error:
-        attempt.decision = "reinspect"
-    elif attempt.passed:
-        attempt.decision = "accepted"
-    elif (
+        return "reinspect"
+    if attempt.passed:
+        return "accepted"
+    if (
         state.execution_version == 2
         and attempt.source_revision
         and any(
@@ -45,11 +50,10 @@ def assess(state: Run, attempt: Attempt) -> None:
             for prior in state.attempts
         )
     ):
-        attempt.decision = "repeated"
-    elif state.cycle >= state.workflow.max_revision_cycles:
-        attempt.decision = "limit"
-    else:
-        attempt.decision = "revise"
+        return "repeated"
+    if attempt.cycle >= state.workflow.max_revision_cycles:
+        return "limit"
+    return "revise"
 
 
 def actions(attempt: Attempt) -> list[str]:

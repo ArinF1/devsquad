@@ -60,6 +60,8 @@ The two waiting states represent `AWAITING_APPROVAL` at different write steps. A
 
 ## Checkpoints and recovery
 
+The [recovery guide](checkpoints.md) maps saved steps to permitted work and lists compatible formats. Loading checks the ticket and inspection history against the current position. Approval and publication also check the inspected revision against the workspace. An inconsistent checkpoint stops recovery before another decision can be recorded.
+
 An explicit [provider quota notice](quota-recovery.md) stops routing at the unfinished provider node. The recorder saves attempt outcomes on the previous domain state. The graph joins both inspection workers before deciding whether the run can wait. A completed peer's observations remain chargeable even though neither proposal becomes a saved inspection. The foreground resume window belongs to a single command and is never part of the checkpoint.
 
 The [test baseline](testing.md) runs once after a feasible design and before the first build for new WASI workflows. It uses the manifest-checked original snapshot, independent of agent file selection. The graph checkpoints this observation before reaching a write step. A blocked or interrupted baseline can resume at that node. Later inspections reuse it across approvals, retries and tickets. Case details stay in local state and test artifacts. Developer feedback retains the existing report diagnostics and excludes the new case records.

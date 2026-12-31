@@ -82,6 +82,8 @@ Follow the [offline walkthrough](trials.md). Compare `benchmark run calculator -
 
 ## Trace a budget stop
 
+For an abrupt process exit, follow the [checkpoint recovery tests](checkpoints.md#exercise-recovery-offline). Compare the saved proposal ID and manifest before and after the second process resumes.
+
 For a provider refusal, follow [quota recovery](quota-recovery.md). Run `uv run --extra qa pytest -v tests/integration/test_quota.py` to exercise simulated clocks, restarts, competing inspection failures and the approval boundary.
 
 Follow the [offline telemetry walkthrough](provider-telemetry.md#try-it-without-inference). Inspect `tests/unit/test_telemetry.py` for synthetic CLI envelopes and cache arithmetic. Follow one reservation in `tests/integration/test_budgets.py` through `agents/base.py`, `budgets.py` and the checkpoint callback in `orchestration/graph.py`. The hard-crash test restores the bytes represented by the in-flight checkpoint. A normal exception would run cleanup and save a different state. The benchmark integration tests cover a shared evaluation limit and legacy summaries.
@@ -130,6 +132,7 @@ Follow the [approval walkthrough](../README.md#review-file-changes-before-writin
 | Waiting for quota | Check `metrics` for reset times and call history. A partial inspection requires two fresh calls. See [recovery options](quota-recovery.md). |
 | Context limit | Read the role and minimum input size in `context_error`. Review any earlier writes before starting a new run with more bytes. |
 | Measurement unavailable | Check structured output in `doctor --json`, usage completeness and any pricing expiry. Mock calls do not report tokens or cost. |
+| Inconsistent checkpoint | Preserve the run directory and project. Check the [compatibility matrix](checkpoints.md#compatibility-matrix) before attempting recovery. |
 | Workspace changed | Compare the files with the saved manifest and backups. Preserve manual changes. Start a new run if the original snapshot cannot be restored safely. |
 | QA unavailable | Set `$run` and `$project` to the trusted run ID and workspace path. Run `uv run --extra qa devsquad resume $run -w $project`. |
 | Benchmark infrastructure failure | Use `uv run --extra qa devsquad benchmark report <evaluation-id> --json` to locate the failed stage. Verify WASI with the sandbox suite and start a fresh evaluation. |

@@ -4,13 +4,13 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from devsquad.config.settings import Role
+from pydantic import ValidationError
+
 from devsquad.errors import WorkspaceError
-from devsquad.models.architecture import PlannedArchitecture
 from devsquad.tools.workspace import Workspace, atomic_write, check_data, safe_child
 
-from .quota import validate_pause
-from .state import Run, Status, Step
+from .checkpoint import validate_checkpoint
+from .state import Run, Step
 
 
 class Store:
@@ -69,43 +69,18 @@ class Store:
         path = safe_child(self.directory(run_id), "state.json")
         if not path.is_file():
             raise WorkspaceError("Run not found")
-        state = Run.model_validate_json(path.read_bytes())
+        try:
+            state = Run.model_validate_json(path.read_bytes(), strict=True)
+        except ValidationError:
+            raise WorkspaceError("Invalid checkpoint data") from None
         check_data(state.model_dump(mode="json"))
-        if (
-            state.id != run_id
-            or set(state.providers) != set(Role)
-            or state.cycle > state.workflow.max_revision_cycles
-            or (
-                state.context_policy
-                and state.context_policy.version != state.execution_version
-            )
-            or (
-                state.architecture is not None
-                and isinstance(state.architecture, PlannedArchitecture)
-                != (state.execution_version == 2)
-            )
-        ):
-            raise WorkspaceError("Invalid run metadata")
-        if state.status != Status.COMPLETED and state.step not in (
-            Step.PRODUCT,
-            Step.ARCHITECT,
-        ):
-            if state.index >= len(state.tickets) or not state.architecture:
-                raise WorkspaceError("Incomplete checkpoint")
-            if (
-                state.step not in (Step.BASELINE, Step.BUILD)
-                and not state.implementation
-            ):
-                raise WorkspaceError("Missing implementation")
-            if state.step == Step.EVALUATE and not state.attempts:
-                raise WorkspaceError("Missing inspection")
+        validate_checkpoint(state, run_id)
         if state.wasi_evidence_version and state.step not in (
             Step.PRODUCT,
             Step.ARCHITECT,
             Step.BASELINE,
         ):
             self._check_evidence(state)
-        validate_pause(state)
         return state
 
     @staticmethod
