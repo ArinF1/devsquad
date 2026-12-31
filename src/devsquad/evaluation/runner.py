@@ -13,6 +13,7 @@ from devsquad.accounting import totals
 from devsquad.budgets import BudgetStop, Meter, balance
 from devsquad.config.settings import ProviderName, Role, Settings
 from devsquad.errors import SquadError
+from devsquad.models.telemetry import CallResult
 from devsquad.orchestration.graph import WorkflowRunner, manifest
 from devsquad.orchestration.state import Status
 from devsquad.providers.benchmark_mock import BenchmarkMock
@@ -167,6 +168,11 @@ def evaluate(
             stop = "Earlier task interrupted"
         elif trials and result.outcome not in (Outcome.SUCCESS, Outcome.INCORRECT):
             stop = f"Stopped after {result.outcome}"
+        elif result.metrics and any(
+            CallResult.QUOTA in call.attempts
+            for call in result.metrics.agent_calls or []
+        ):
+            stop = "Earlier provider quota exhausted"
 
     duration = meter.elapsed
     version: Literal[3, 4] = 4 if trials else 3

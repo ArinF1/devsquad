@@ -1,7 +1,7 @@
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from devsquad.models.usage import Usage
+    from devsquad.models.usage import QuotaNotice, Usage
 
 
 class SquadError(Exception):
@@ -10,6 +10,17 @@ class SquadError(Exception):
 
 class ProviderError(SquadError):
     usage: "Usage | None" = None
+
+
+class ProviderQuota(ProviderError):
+    def __init__(self, notice: "QuotaNotice", usage: "Usage | None" = None):
+        super().__init__("Provider quota exhausted")
+        self.notice = notice
+        self.usage = usage
+
+
+class WindowExpired(Exception):
+    """The foreground command can no longer admit provider calls."""
 
 
 class RetryableError(ProviderError):

@@ -12,6 +12,7 @@ from devsquad.models.architecture import PlannedArchitecture
 from devsquad.models.base import Model
 from devsquad.models.telemetry import AgentCall, CallResult, Count, Seconds
 from devsquad.models.testing import Evidence
+from devsquad.models.usage import QuotaNotice
 from devsquad.orchestration.state import Decision, Run, Status
 
 from .context import ContextReport, context_report
@@ -113,6 +114,7 @@ def breakdown(calls: list[AgentCall], providers: dict[Role, ProviderName]) -> Br
 
 
 class Metrics(Model):
+    quota: list[QuotaNotice] = Field(default_factory=list, exclude_if=lambda v: not v)
     baseline_seconds: Seconds | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
@@ -190,6 +192,7 @@ def measure(run: Run) -> Metrics:
     completed = sum(t.status == "DONE" for t in run.tickets)
     qa = [i.qa for i in inspections if i.qa != "UNAVAILABLE"]
     metrics = Metrics(
+        quota=run.quota,
         context_policy=run.context_policy,
         context_error=run.error if run.failure == "context_limit" else None,
         run_id=run.id,
@@ -211,7 +214,8 @@ def measure(run: Run) -> Metrics:
             len(parts := event.split()) == 4 and parts[1] in ("approved", "rejected")
             for event in run.events
         ),
-        intervention_required=run.status in (Status.PENDING, Status.HUMAN),
+        intervention_required=run.status
+        in (Status.PENDING, Status.HUMAN, Status.QUOTA),
     )
     if run.baseline:
         metrics.baseline_seconds = run.baseline.seconds
@@ -235,7 +239,8 @@ def measure(run: Run) -> Metrics:
         metrics.estimated_cost_usd = usage.total.estimated_cost_usd
         metrics.budget = balance(run.budget, usage.total, metrics.duration_seconds)
         metrics.provider_errors = sum(
-            o in (CallResult.ERROR, CallResult.TIMEOUT) for o in outcomes
+            o in (CallResult.ERROR, CallResult.TIMEOUT, CallResult.QUOTA)
+            for o in outcomes
         )
         metrics.invalid_responses = outcomes.count(CallResult.INVALID)
         metrics.retries = len(outcomes) - len(calls)

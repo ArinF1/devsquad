@@ -8,7 +8,7 @@ from pydantic import Field, model_validator
 from devsquad.config.settings import CodexOptions, ContextPolicy, Role
 
 from .base import Model
-from .usage import Usage
+from .usage import QuotaNotice, Usage
 
 Count = Annotated[int, Field(strict=True, ge=0)]
 Seconds = Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)]
@@ -132,6 +132,7 @@ class RequestProfile(Model):
 
 
 class AttemptTrace(Model):
+    quota: QuotaNotice | None = Field(default=None, exclude_if=lambda v: v is None)
     admission_seconds: Seconds | None = None
     preparation_seconds: Seconds | None = None
     subprocess_seconds: Seconds | None = None
@@ -161,6 +162,7 @@ class CallResult(StrEnum):
     OK = "ok"
     INVALID = "invalid_response"
     ERROR = "provider_error"
+    QUOTA = "quota_exhausted"
     TIMEOUT = "timeout"
     BLOCKED = "blocked"
     INTERRUPTED = "interrupted"
@@ -184,6 +186,11 @@ class AgentCall(Model):
             if not self.request or len(self.traces) != len(self.attempts):
                 raise ValueError("Attempt count and request telemetry differ")
             for trace, outcome in zip(self.traces, self.attempts, strict=True):
+                notice = trace.quota if trace else None
+                if bool(notice) != (outcome == CallResult.QUOTA) or (
+                    notice and notice.role != self.role
+                ):
+                    raise ValueError("Inconsistent quota observation")
                 if trace is None and outcome not in (
                     CallResult.PENDING,
                     CallResult.INTERRUPTED,
@@ -191,6 +198,10 @@ class AgentCall(Model):
                     raise ValueError("Missing attempt trace")
         if CallResult.PENDING in self.attempts[:-1]:
             raise ValueError("Only the last attempt can be outstanding")
+        if CallResult.QUOTA in self.attempts and (
+            not self.traces or CallResult.QUOTA in self.attempts[:-1]
+        ):
+            raise ValueError("Quota must end an invocation")
         return self
 
 

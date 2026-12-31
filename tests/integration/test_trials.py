@@ -8,12 +8,17 @@ from typer.testing import CliRunner
 
 from devsquad.cli import app
 from devsquad.config.settings import Budget, Role, Settings
-from devsquad.errors import ProviderError, ProviderTimeout, WorkspaceError
+from devsquad.errors import (
+    ProviderError,
+    ProviderQuota,
+    ProviderTimeout,
+    WorkspaceError,
+)
 from devsquad.evaluation import runner
 from devsquad.evaluation.benchmarks import BENCHMARKS
 from devsquad.evaluation.scoring import Outcome, compare
 from devsquad.evaluation.storage import EvaluationStore
-from devsquad.models.usage import ProviderResponse, Usage
+from devsquad.models.usage import ProviderResponse, QuotaNotice, Usage
 from devsquad.providers.benchmark_mock import BenchmarkMock
 from devsquad.providers.claude_code import ClaudeCode
 from devsquad.providers.codex import Codex
@@ -215,6 +220,26 @@ def test_repeated_cost_limit_with_partial_measurements(monkeypatch, missing):
     assert stats.tokens.measured == (1 if missing else 2)
     assert stats.usage.observed_cost_usd == Decimal("0.05" if missing else "0.06")
     assert stats.usage.estimated_cost_usd == (None if missing else Decimal("0.06"))
+
+
+@pytest.mark.parametrize("repeat", [None, 2])
+def test_quota_stops_evaluation_without_resumable_workspace(
+    tmp_path, monkeypatch, repeat
+):
+    def exhausted(self, request):
+        raise ProviderQuota(QuotaNotice(role=request.role, provider="mock"))
+
+    monkeypatch.setattr(BenchmarkMock, "generate", exhausted)
+    report = runner.evaluate([TASK, BENCHMARKS["tasks"]], repeat=repeat)
+    assert report.schema_version == (4 if repeat else 3)
+    first, *rest = report.results
+    assert first.outcome == Outcome.PROVIDER and first.metrics.status == "FAILED"
+    assert first.metrics.agent_calls[0].attempts == ["quota_exhausted"]
+    assert all(r.outcome == Outcome.SKIPPED and r.started_at is None for r in rest)
+    assert report.summary.efficiency.total.calls == 1
+    store = EvaluationStore(tmp_path)
+    store.save(report)
+    assert store.load(report.id) == report
 
 
 def test_evaluation_clock_spans_rounds(monkeypatch):

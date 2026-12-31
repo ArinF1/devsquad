@@ -20,11 +20,13 @@ from devsquad.models.review import Review
 from devsquad.models.task import Ticket
 from devsquad.models.telemetry import Seconds, Telemetry
 from devsquad.models.testing import Baseline, CaseOutcome, TestPlan, TestReport
+from devsquad.models.usage import QuotaNotice
 
 
 class Status(StrEnum):
     RUNNING = "RUNNING"
     PENDING = "AWAITING_APPROVAL"
+    QUOTA = "WAITING_FOR_QUOTA"
     REJECTED = "REJECTED"
     INTERRUPTED = "INTERRUPTED"
     FAILED = "FAILED"
@@ -90,6 +92,12 @@ class Run(Model):
     review_changes: bool = False
     approved_proposal: str | None = None
     status: Status = Status.RUNNING
+    quota: list[QuotaNotice] = Field(
+        default_factory=list, max_length=2, exclude_if=lambda v: not v
+    )
+    quota_start: int | None = Field(
+        default=None, strict=True, ge=0, exclude_if=lambda v: v is None
+    )
     step: Step = Step.PRODUCT
     tickets: list[Ticket] = Field(default_factory=list)
     index: int = Field(default=0, ge=0)

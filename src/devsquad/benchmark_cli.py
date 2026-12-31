@@ -22,7 +22,7 @@ from devsquad.cli_common import (
     load_settings,
     with_limits,
 )
-from devsquad.config.settings import ProviderName
+from devsquad.config.settings import ProviderName, Role
 from devsquad.errors import SquadError
 from devsquad.evaluation.benchmarks import BENCHMARKS
 from devsquad.evaluation.chain import CHAIN
@@ -36,6 +36,7 @@ from devsquad.evaluation.scoring import Evaluation, Outcome, compare
 from devsquad.evaluation.storage import EvaluationStore, source_revision
 from devsquad.evaluation.trials import MAX_REPETITIONS, Selection, configuration
 from devsquad.models.telemetry import AgentCall
+from devsquad.models.usage import QuotaNotice
 from devsquad.orchestration.storage import Store
 from devsquad.tools.workspace import Workspace
 
@@ -638,6 +639,7 @@ def metrics(
             typer.echo(data.model_dump_json())
             return
         console.print(run_id, "SIMULATION" if data.simulated else "LIVE", data.status)
+        show_quota(data.quota)
         if data.failure:
             console.print(data.context_error or data.failure, style="red")
         table = Table("Metric", "Value")
@@ -718,3 +720,10 @@ def metrics(
                 )
             if i.evidence:
                 console.print(evidence_summary(i.evidence))
+
+
+def show_quota(notices: list[QuotaNotice]) -> None:
+    for notice in notices:
+        console.print(notice.describe(), style="yellow")
+    if any(n.role in (Role.QA, Role.REVIEW) for n in notices):
+        console.print("QA and Review must repeat together. Both consume new calls.")

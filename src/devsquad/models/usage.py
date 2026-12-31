@@ -1,11 +1,12 @@
 """Normalized counters. Input includes both cache reads and cache writes."""
 
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
-from devsquad.config.settings import ModelId, Price, ProviderName
+from devsquad.config.settings import ModelId, Price, ProviderName, Role
 
 from .base import Model
 
@@ -13,6 +14,30 @@ Tokens = Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
 Cost = Annotated[
     Decimal, Field(ge=0, allow_inf_nan=False, max_digits=44, decimal_places=22)
 ]
+
+
+class QuotaNotice(Model):
+    """Only a trusted adapter can assert exhaustion and an absolute UTC reset."""
+
+    model_config = ConfigDict(frozen=True)
+    role: Role
+    provider: ProviderName
+    reset_at: datetime | None = None
+
+    @field_validator("reset_at", mode="before")
+    @classmethod
+    def utc_reset(cls, value: object) -> datetime | None:
+        if value is None:
+            return None
+        if isinstance(value, str) and value.endswith(("Z", "+00:00")):
+            value = datetime.fromisoformat(value)
+        if not isinstance(value, datetime) or value.utcoffset() != timedelta(0):
+            raise ValueError("Expected an absolute UTC reset")
+        return value
+
+    def describe(self) -> str:
+        reset = self.reset_at.isoformat() if self.reset_at else "unknown"
+        return f"{self.role} | {self.provider} quota exhausted | reset {reset}"
 
 
 class Usage(Model):

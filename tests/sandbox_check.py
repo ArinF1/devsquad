@@ -1,5 +1,7 @@
 """Optional runtime integration check. Run with uv run --extra qa pytest tests/sandbox_check.py."""
 
+import pytest
+
 from devsquad.models import testing
 from devsquad.models.implementation import FileChange
 from devsquad.tools.testing import execute
@@ -400,10 +402,13 @@ def test_parcel_chain_revises_then_grades_only_final_behavior(monkeypatch):
             assert private not in metrics.model_dump_json()
 
 
-def test_interrupted_parcel_revision_resumes_with_pending_approvals(tmp_path):
+@pytest.mark.parametrize("quota", [False, True])
+def test_interrupted_parcel_revision_resumes_with_pending_approvals(tmp_path, quota):
     from devsquad.config.settings import Role, Settings
+    from devsquad.errors import ProviderQuota
     from devsquad.evaluation.chain import CHAIN
     from devsquad.evaluation.metrics import measure
+    from devsquad.models.usage import QuotaNotice
     from devsquad.orchestration.graph import WorkflowRunner
     from devsquad.orchestration.state import Status, Step
     from devsquad.providers.parcel_mock import ParcelMock
@@ -417,6 +422,8 @@ def test_interrupted_parcel_revision_resumes_with_pending_approvals(tmp_path):
     class Interrupt(ParcelMock):
         def generate(self, request):
             if request.role == Role.DEVELOPER and request.context.feedback:
+                if quota:
+                    raise ProviderQuota(QuotaNotice(role=request.role, provider="mock"))
                 raise KeyboardInterrupt
             return super().generate(request)
 
@@ -436,7 +443,7 @@ def test_interrupted_parcel_revision_resumes_with_pending_approvals(tmp_path):
             assert workflow.resume(state.id) == state
         state = workflow.decide(state.id, code, approve=True)
     assert (
-        state.status == Status.INTERRUPTED
+        state.status == (Status.QUOTA if quota else Status.INTERRUPTED)
         and state.step == Step.BUILD
         and state.cycle == 1
     )
@@ -452,6 +459,7 @@ def test_interrupted_parcel_revision_resumes_with_pending_approvals(tmp_path):
         codes.append(code)
         resumed = restarted.decide(state.id, code, approve=True)
     assert resumed.status == Status.COMPLETED
+    assert resumed.baseline == state.baseline and resumed.baseline is not None
     assert resumed.attempts[:2] == state.attempts
     assert measure(resumed).human_decisions == len(set(codes)) == len(codes) == 9
     assert measure(resumed).usage.total.calls == 18

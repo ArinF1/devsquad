@@ -128,13 +128,13 @@ A task receives one success only when the workflow completes and every expected 
 | `success` | Complete independent evidence for every criterion |
 | `incorrect` | Completed workflow with at least one failing independent case |
 | `infrastructure_failure` | Unavailable runner, workspace or execution failure, or incomplete verification evidence |
-| `provider_failure` | Failed provider check or call, including exhausted invalid responses |
+| `provider_failure` | Failed provider check or call, including exhausted invalid responses and explicit quota refusals |
 | `timeout` | Provider, QA or verification deadline reached without recovery |
 | `budget_exhausted` | A workflow or evaluation limit stopped work, including tasks denied before setup |
 | `measurement_unavailable` | A limit required unavailable telemetry or pricing |
 | `context_limit` | A technical role's mandatory input exceeded the saved byte limit before dispatch. The summary includes this outcome key only when observed. |
 | `human_intervention` | Blocked plan, repeated failure, exhausted revisions or human decision |
-| `skipped` | Interrupted task or remaining work after interruption |
+| `skipped` | Interrupted task or remaining work after interruption, explicit quota exhaustion or a trial stop |
 
 The summary retains counts by outcome. Task completion is successes divided by all non-skipped tasks, including failures and human escalations. First-attempt success uses the same denominator and requires a verified task whose tickets passed their first assessment without revisions. Human intervention rate counts escalations over that same denominator. Coverage pools criteria for fully checked tasks only. Inspect the outcome counts alongside coverage, since a provider that fails before verification has no measured coverage. Undefined rates are `null` in JSON and `n/a` in tables.
 

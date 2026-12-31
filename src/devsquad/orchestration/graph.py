@@ -15,9 +15,11 @@ from devsquad.config.settings import ProviderName, Role, Settings
 from devsquad.errors import (
     ContextLimit,
     ProviderError,
+    ProviderQuota,
     ProviderTimeout,
     SandboxTimeout,
     SquadError,
+    WindowExpired,
     WorkspaceError,
 )
 from devsquad.models.architecture import Architecture
@@ -41,6 +43,7 @@ from devsquad.tools.workspace import (
 
 from .approval import pending_changes, preview, proposal_id
 from .planning import focus, prerequisites, validate_dependencies, validate_plan
+from .quota import QuotaWindow
 from .routing import actions, assess, evaluate, route
 from .state import Attempt, Run, Status, Step
 from .storage import Store
@@ -102,9 +105,28 @@ class WorkflowRunner:
             self.store.save(state)
             return self._run(state)
 
-    def resume(self, run_id: str) -> Run:
+    def resume(
+        self,
+        run_id: str,
+        *,
+        wait_seconds: int | None = None,
+        max_resumes: int | None = None,
+    ) -> Run:
+        window = (
+            QuotaWindow(wait_seconds, max_resumes)
+            if wait_seconds is not None or max_resumes is not None
+            else None
+        )
         with self.store.lock():
             state = self.store.load(run_id)
+            if window:
+                # Keep the writer lock across sleep so two waiters cannot replay one node.
+                try:
+                    while window.wait(state, self.progress):
+                        state = self._continue(state, window)
+                except (KeyboardInterrupt, WindowExpired):
+                    return self.store.load(run_id)
+                return state
             if state.status in (
                 Status.COMPLETED,
                 Status.HUMAN,
@@ -115,10 +137,15 @@ class WorkflowRunner:
             if state.status == Status.RUNNING and state.telemetry:
                 # The process vanished between commits. The last interval is unknowable.
                 state.telemetry.duration_complete = False
-            state.status = Status.RUNNING
-            state.error = None
-            state.failure = None
-            return self._run(state)
+            return self._continue(state)
+
+    def _continue(self, state: Run, window: QuotaWindow | None = None) -> Run:
+        state.status = Status.RUNNING
+        state.quota = []
+        state.quota_start = None
+        state.error = None
+        state.failure = None
+        return self._run(state, window)
 
     def diff(self, run_id: str) -> tuple[str, str]:
         with self.store.lock():
@@ -146,7 +173,7 @@ class WorkflowRunner:
             self.store.save(state)
             return self._run(state) if approve else state
 
-    def _run(self, state: Run) -> Run:
+    def _run(self, state: Run, window: QuotaWindow | None = None) -> Run:
         meter = Meter(
             "workflow",
             state.budget,
@@ -180,6 +207,7 @@ class WorkflowRunner:
             log(f"{state.step} | ticket {state.index + 1} | revision {state.cycle}")
             # Commit a complete node or keep the last valid checkpoint.
             updated = state.model_copy(deep=True)
+            start = len(updated.telemetry.calls) if updated.telemetry else None
             if updated.telemetry:
                 updated.telemetry.schema_version = 3
                 meter.calls = updated.telemetry.calls
@@ -198,6 +226,7 @@ class WorkflowRunner:
                 updated.pricing,
                 None if shared else updated.current.id,
                 None if shared else updated.cycle,
+                window.check if window else lambda: None,
             )
             try:
                 for limit in meters:
@@ -207,9 +236,19 @@ class WorkflowRunner:
                     limit.check_time()
                 record_duration(updated)
                 self.store.save(updated)
-            except BaseException:
+            except BaseException as exc:
                 # Keep observations even when the node's domain changes roll back.
                 state.telemetry = updated.telemetry
+                if isinstance(exc, ProviderQuota) and recorder.quotas:
+                    for limit in meters:
+                        # A partial inspection cannot be committed or reused.
+                        limit.check(
+                            before=True,
+                            required_calls=2 if state.step == Step.INSPECT else 1,
+                        )
+                    if self.evaluation is None:
+                        state.quota = sorted(recorder.quotas, key=lambda n: n.role)
+                        state.quota_start = start
                 raise
             checkpoint(updated)
             return updated
@@ -236,8 +275,14 @@ class WorkflowRunner:
                 self.store.checkpoint(state)
             if state.telemetry:
                 meter.calls = state.telemetry.calls
+            replay_inspection = state.step == Step.INSPECT and any(
+                call.attempts[-1] == CallResult.QUOTA for call in meter.calls[-2:]
+            )
             for limit in meters:
-                limit.check(before=state.step not in (Step.WRITE, Step.EVALUATE))
+                limit.check(
+                    before=state.step not in (Step.WRITE, Step.EVALUATE),
+                    required_calls=2 if replay_inspection else 1,
+                )
             # Catch a missing downstream CLI before the first billable request.
             checks = check_providers(
                 {
@@ -281,6 +326,16 @@ class WorkflowRunner:
                         + 25 * 4 * (1 + state.workflow.max_revision_cycles)
                     },
                 )
+        except ProviderQuota:
+            if state.quota:
+                state.status = Status.QUOTA
+            else:
+                state.status = Status.FAILED
+                state.failure = "provider_failure"
+                state.error = "Provider quota exhausted"
+        except WindowExpired:
+            state.status = Status.INTERRUPTED
+            state.error = "Automatic resume window expired"
         except KeyboardInterrupt:
             state.status = Status.INTERRUPTED
         except (SquadError, ValueError, RuntimeError, OSError) as exc:
@@ -540,6 +595,22 @@ class WorkflowRunner:
                 recorder=recorder,
                 selection=review_selection,
             )
+            # Join both before deciding. Never auto-resume a conflicting failure.
+            try:
+                errors = [exc for job in (qa, review) if (exc := job.exception())]
+            except KeyboardInterrupt:
+                # The foreground thread receives Ctrl+C while worker calls can still finish.
+                with recorder.lock:
+                    recorder.interrupted = True
+                raise
+            if errors:
+                for category in (KeyboardInterrupt, BudgetStop, WindowExpired):
+                    for error in errors:
+                        if isinstance(error, category):
+                            raise error
+                raise next(
+                    (e for e in errors if not isinstance(e, ProviderQuota)), errors[0]
+                )
             plan = qa.result()
             verdict = review.result()
         team.qa.require("test_proposal")

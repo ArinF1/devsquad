@@ -82,6 +82,8 @@ Follow the [offline walkthrough](trials.md). Compare `benchmark run calculator -
 
 ## Trace a budget stop
 
+For a provider refusal, follow [quota recovery](quota-recovery.md). Run `uv run --extra qa pytest -v tests/integration/test_quota.py` to exercise simulated clocks, restarts, competing inspection failures and the approval boundary.
+
 Follow the [offline telemetry walkthrough](provider-telemetry.md#try-it-without-inference). Inspect `tests/unit/test_telemetry.py` for synthetic CLI envelopes and cache arithmetic. Follow one reservation in `tests/integration/test_budgets.py` through `agents/base.py`, `budgets.py` and the checkpoint callback in `orchestration/graph.py`. The hard-crash test restores the bytes represented by the in-flight checkpoint. A normal exception would run cleanup and save a different state. The benchmark integration tests cover a shared evaluation limit and legacy summaries.
 
 When adding counters, use explicit missing values and test partially measured attempts. Keep real CLI streams, credentials and provider diagnostics out of fixtures. Confirm the adapter's numeric semantics with official documentation before changing any totals.
@@ -125,6 +127,7 @@ Follow the [approval walkthrough](../README.md#review-file-changes-before-writin
 | Authentication failed | Sign in with the vendor CLI outside DevSquad. Doctor checks capabilities only. |
 | Invalid structured output | Inspect the role prompt and Pydantic schema. The program discards raw provider output to avoid retaining sensitive details. |
 | Budget exhausted | Inspect `metrics` or `benchmark report`. A resume cannot replenish spent calls. |
+| Waiting for quota | Check `metrics` for reset times and call history. A partial inspection requires two fresh calls. See [recovery options](quota-recovery.md). |
 | Context limit | Read the role and minimum input size in `context_error`. Review any earlier writes before starting a new run with more bytes. |
 | Measurement unavailable | Check structured output in `doctor --json`, usage completeness and any pricing expiry. Mock calls do not report tokens or cost. |
 | Workspace changed | Compare the files with the saved manifest and backups. Preserve manual changes. Start a new run if the original snapshot cannot be restored safely. |

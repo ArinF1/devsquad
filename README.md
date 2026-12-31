@@ -253,6 +253,8 @@ retries = 1
 
 ### Inspect or resume
 
+If a trusted adapter reports exhausted quota, the run pauses at the unfinished step. Inspect the affected roles, reset time if known and consumption before choosing to resume. QA and Review repeat together. [Try quota recovery offline](docs/quota-recovery.md) with a synthetic adapter. The bundled Codex and Claude Code adapters currently have no verified quota mapping.
+
 ```powershell
 uv run devsquad history -w $project
 $run = Read-Host "Run ID from history"
@@ -267,6 +269,7 @@ Only resume trusted local runs. They reuse their stored providers and edit permi
 | --- | --- | --- |
 | `COMPLETED` | 0 | Review the generated files and reports. |
 | `FAILED` with `budget_exhausted` or `measurement_unavailable` | 1 | Inspect metrics and saved limits. Resume retains consumption. |
+| `WAITING_FOR_QUOTA` | 1 | Check provider availability and remaining budget. Use manual resume by default. |
 | `FAILED` with `context_limit` | 1 | Review any earlier writes. Start a new run with more input bytes or disable selection. Resume keeps the same policy. |
 | `FAILED` or `INTERRUPTED` | 1 | Resolve the cause and resume the saved run. |
 | `HUMAN_REVIEW_REQUIRED` | 2 | Inspect the blocked plan, repeated failure or exhausted revision budget before starting a new run. |

@@ -9,6 +9,7 @@ from devsquad.errors import WorkspaceError
 from devsquad.models.architecture import PlannedArchitecture
 from devsquad.tools.workspace import Workspace, atomic_write, check_data, safe_child
 
+from .quota import validate_pause
 from .state import Run, Status, Step
 
 
@@ -104,6 +105,7 @@ class Store:
             Step.BASELINE,
         ):
             self._check_evidence(state)
+        validate_pause(state)
         return state
 
     @staticmethod

@@ -59,6 +59,8 @@ $p.active_codex_prices
 
 ## Read the report
 
+A confirmed [quota refusal](quota-recovery.md) ends a batch, including a single-round suite. Inspect the `quota_exhausted` attempt in the task metrics. A simultaneous cancellation, budget stop or other failure may determine the overall outcome. Benchmark workspaces are disposable and cannot enter automatic or manual recovery.
+
 `--repeat` accepts 1–10 rounds. Each round visits the selected tasks in catalog order. Each task gets a fresh workspace, graph, workflow budget and verifier. A single evaluation meter spans every round, including retries, corrections and both inspectors. Token or estimated-cost limits serialize admission while awaiting measurements. Independent checks and probes spend time but no calls.
 
 Version 4 adds `trials` and one-based `results[].repetition`. Match the role map, model requests, scenario, task version and definition digest, source revision, context policy, limits and pricing assumptions. The optional pricing digest covers the selected providers' configured entries in order. A dirty or absent revision weakens reproducibility. Compare CLI versions and reported models in usage separately. The [comparison](evaluation.md#reproduce-and-compare) pairs matching task IDs and repetition numbers, treating schemas 1–3 as round one and keeping unmatched rows. It displays each population separately. Different modes or definitions suppress byte deltas. Check other differences yourself before interpreting a change.

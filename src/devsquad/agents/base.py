@@ -10,8 +10,10 @@ from devsquad.budgets import Meter, Recorder
 from devsquad.config.settings import Budget, Role
 from devsquad.errors import (
     ProviderError,
+    ProviderQuota,
     ProviderTimeout,
     RetryableError,
+    WindowExpired,
     WorkspaceError,
 )
 from devsquad.models.base import Model
@@ -22,7 +24,7 @@ from devsquad.models.telemetry import (
     RequestProfile,
     Selection,
 )
-from devsquad.models.usage import ProviderResponse, Usage
+from devsquad.models.usage import ProviderResponse, QuotaNotice, Usage
 from devsquad.providers.base import Provider, Request
 from devsquad.tools.workspace import check_data
 
@@ -93,6 +95,7 @@ class Agent[Input: Model, Output: Model]:
                     usage: Usage | None = None
                     outcome = CallResult.ERROR
                     try:
+                        recorder.check_dispatch()
                         response = provider.generate(request)
                         if isinstance(response, ProviderResponse):
                             usage = response.usage
@@ -116,6 +119,19 @@ class Agent[Input: Model, Output: Model]:
                             raise InvalidResponse(
                                 f"Invalid structured output from {self.role}"
                             ) from None
+                    except ProviderQuota as exc:
+                        notice = exc.notice
+                        if (
+                            not isinstance(notice, QuotaNotice)
+                            or notice.role != self.role
+                            or notice.provider != recorder.providers.get(self.role)
+                            or (exc.usage and exc.usage.provider != notice.provider)
+                        ):
+                            raise ProviderError("Invalid quota attribution") from None
+                        usage = exc.usage
+                        request.trace.quota = notice
+                        outcome = CallResult.QUOTA
+                        raise
                     except ProviderError as exc:
                         usage = exc.usage or usage
                         if isinstance(exc, ProviderTimeout):
@@ -124,7 +140,7 @@ class Agent[Input: Model, Output: Model]:
                             if isinstance(exc, ProviderTimeout):
                                 raise ProviderTimeout("Provider timed out") from None
                             raise ProviderError("Provider execution failed") from None
-                    except KeyboardInterrupt:
+                    except (KeyboardInterrupt, WindowExpired):
                         outcome = CallResult.INTERRUPTED
                         raise
                     except WorkspaceError:

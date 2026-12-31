@@ -8,7 +8,7 @@ from typing import Literal
 
 from devsquad.accounting import Totals, estimate, totals
 from devsquad.config.settings import Budget, Price, ProviderName, Role
-from devsquad.errors import SquadError
+from devsquad.errors import ProviderError, ProviderQuota, ProviderTimeout, SquadError
 from devsquad.models.base import Model
 from devsquad.models.telemetry import (
     AgentCall,
@@ -16,7 +16,7 @@ from devsquad.models.telemetry import (
     CallResult,
     RequestProfile,
 )
-from devsquad.models.usage import Usage
+from devsquad.models.usage import QuotaNotice, Usage
 
 
 class BudgetStop(SquadError):
@@ -77,13 +77,14 @@ class Meter:
         ):
             raise BudgetStop(self.scope, "duration")
 
-    def check(self, *, before: bool) -> None:
+    def check(self, *, before: bool, required_calls: int = 1) -> None:
         self.check_time()
         limits = self.limits
         if (
             before
             and limits.max_calls is not None
-            and sum(len(c.attempts) for c in self.calls) >= limits.max_calls
+            and sum(len(c.attempts) for c in self.calls) + required_calls
+            > limits.max_calls
         ):
             raise BudgetStop(self.scope, "call")
         if not self.needs_usage:
@@ -112,6 +113,7 @@ class Recorder:
         prices: list[Price],
         ticket: str | None,
         cycle: int | None,
+        check_dispatch: Callable[[], None] = lambda: None,
     ):
         self.meters = meters
         self.persist = persist
@@ -119,6 +121,9 @@ class Recorder:
         self.prices = prices
         self.ticket = ticket
         self.cycle = cycle
+        self.check_dispatch = check_dispatch
+        self.quotas: list[QuotaNotice] = []
+        self.interrupted = False
         self.lock = Lock()
         # With post-call limits another worker must wait for the missing counters.
         self.serial = Lock() if any(m.needs_usage for m in meters) else None
@@ -127,8 +132,18 @@ class Recorder:
         self, role: Role, call: AgentCall | None, request: RequestProfile
     ) -> AgentCall:
         with self.lock:
+            if self.interrupted:
+                raise KeyboardInterrupt
             for meter in self.meters:
                 meter.check(before=True)
+            self.check_dispatch()
+            if self.quotas:
+                # Do not start a queued inspector or retry after a confirmed stop.
+                if call is not None:
+                    if call.attempts[-1] == CallResult.TIMEOUT:
+                        raise ProviderTimeout("Provider timed out")
+                    raise ProviderError("Provider execution failed")
+                raise ProviderQuota(self.quotas[0])
             if call is None:
                 call = AgentCall(
                     role=role,
@@ -157,6 +172,10 @@ class Recorder:
         trace: AttemptTrace,
     ) -> None:
         with self.lock:
+            if result == CallResult.INTERRUPTED:
+                self.interrupted = True
+            if trace.quota:
+                self.quotas.append(trace.quota)
             call.attempts[-1] = result
             call.traces[-1] = trace
             if usage is None and call.role in self.providers:

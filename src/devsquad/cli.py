@@ -3,9 +3,15 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
-from rich.table import Table
 
-from devsquad.benchmark_cli import benchmark, evidence_summary, metrics
+from devsquad.accounting import totals
+from devsquad.benchmark_cli import (
+    available,
+    benchmark,
+    evidence_summary,
+    metrics,
+    show_quota,
+)
 from devsquad.cli_common import (
     JsonOutput,
     MaxCalls,
@@ -40,6 +46,21 @@ app.command()(metrics)
 app.command()(analyze)
 app.command()(project)
 app.command()(impact)
+
+
+def consumption(state: Run) -> str:
+    if not state.telemetry:
+        return "Usage unavailable"
+    usage = totals(state.telemetry.calls)
+    line = (
+        f"Calls {usage.calls} | Tokens {available(usage.tokens)} | "
+        f"Est. USD {available(usage.estimated_cost_usd)}"
+    )
+    if usage.tokens is None and usage.observed_tokens is not None:
+        line += f" | Observed tokens {usage.observed_tokens} ({usage.token_measurements}/{usage.calls} calls)"
+    if usage.estimated_cost_usd is None and usage.observed_cost_usd is not None:
+        line += f" | Observed USD {usage.observed_cost_usd} ({usage.cost_measurements}/{usage.calls} calls)"
+    return line
 
 
 def summary(state: Run) -> None:
@@ -80,6 +101,12 @@ def summary(state: Run) -> None:
             )
         if attempt.decision:
             console.print(f"Assessment {attempt.decision}", *actions(attempt))
+    console.print(consumption(state))
+    if state.quota:
+        show_quota(state.quota)
+        console.print(
+            "Check provider availability and remaining limits before manual resume."
+        )
     if state.error:
         console.print(state.error, style="red")
     if state.status == Status.PENDING:
@@ -215,14 +242,31 @@ def reject(run_id: str, proposal_id: str, workspace: Project = Path(".")) -> Non
 
 @app.command()
 def resume(
-    run_id: str, workspace: Project = Path("."), json_output: JsonOutput = False
+    run_id: str,
+    workspace: Project = Path("."),
+    json_output: JsonOutput = False,
+    wait_seconds: Annotated[
+        int | None,
+        typer.Option(
+            help="Authorize foreground quota recovery for 1–86400 seconds. Requires --max-resumes."
+        ),
+    ] = None,
+    max_resumes: Annotated[
+        int | None,
+        typer.Option(
+            help="Allow 1–10 quota resumes during --wait-seconds. Each may spend multiple calls."
+        ),
+    ] = None,
 ) -> None:
     """Continue a trusted local checkpoint using its saved providers."""
     with handle_errors(json_output):
         runner = WorkflowRunner(
             workspace, progress=(lambda _: None) if json_output else console.print
         )
-        finish(runner.resume(run_id), json_output)
+        finish(
+            runner.resume(run_id, wait_seconds=wait_seconds, max_resumes=max_resumes),
+            json_output,
+        )
 
 
 @app.command()
@@ -260,13 +304,13 @@ def history(workspace: Project = Path(".")) -> None:
     """List local runs, most recently updated first."""
     with handle_errors():
         store = Store(Workspace(workspace))
-        table = Table("Run ID", "Mode", "Status", "Tickets")
         for run_id in store.history():
             state = store.load(run_id)
-            table.add_row(
+            console.print(
                 run_id,
                 "simulation" if state.simulated else "live",
                 state.status.value,
-                str(len(state.tickets)),
+                f"Tickets {len(state.tickets)}",
             )
-        console.print(table)
+            console.print(consumption(state))
+            show_quota(state.quota)

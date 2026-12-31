@@ -136,6 +136,8 @@ max_seconds = 600
 
 ## Recovery and extension
 
+An adapter can raise `ProviderQuota` with a validated `QuotaNotice` and optional usage. Only use authoritative structured metadata outside agent content. The agent checks attribution against the selected role and provider. A `quota_exhausted` attempt ends its invocation, counts toward provider errors and keeps its notice in the corresponding trace. See [quota recovery](quota-recovery.md) for active notices, concurrent failures and the limits of the current adapters.
+
 Version 3 telemetry lives inside `.devsquad/runs/<id>/state.json`. The workspace writer lock excludes another process. Atomic replacement saves the previous domain state with the latest reservations. A hard crash can consume a slot even if the provider never received the prompt. Recovery treats an outstanding reservation as interrupted. If elapsed time was lost, a configured duration limit fails closed. Resume and approval reuse the saved limits, prices, Codex options and consumption. A new run ID starts a new budget. There is no cross-run account limit.
 
 Old checkpoints without telemetry remain unmeasured. Old outcome sequences still count attempts without backfilling tokens or costs. Version 1 evaluation reports retain their original summary and have no efficiency measurements. Version 2 keeps its original usage counters without inventing prompt sizes. Each evaluation creates a new report under `.devsquad/evaluations/`. Evaluations support interruption reporting, without an evaluation resume command.
