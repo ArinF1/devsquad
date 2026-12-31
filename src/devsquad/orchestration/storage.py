@@ -44,7 +44,9 @@ class Store:
 
     def directory(self, run_id: str) -> Path:
         if not re.fullmatch("[a-f0-9]{32}", run_id):
-            raise WorkspaceError("Invalid run ID")
+            raise WorkspaceError(
+                "Invalid run ID. Use devsquad history in the same workspace."
+            )
         return safe_child(self.root, "runs/" + run_id)
 
     def history(self) -> list[str]:
@@ -68,11 +70,15 @@ class Store:
     def load(self, run_id: str) -> Run:
         path = safe_child(self.directory(run_id), "state.json")
         if not path.is_file():
-            raise WorkspaceError("Run not found")
+            raise WorkspaceError(
+                "Run not found. Check the workspace (-w) and devsquad history."
+            )
         try:
             state = Run.model_validate_json(path.read_bytes(), strict=True)
         except ValidationError:
-            raise WorkspaceError("Invalid checkpoint data") from None
+            raise WorkspaceError(
+                "Invalid checkpoint data. Preserve the run and check for a matching backup."
+            ) from None
         check_data(state.model_dump(mode="json"))
         validate_checkpoint(state, run_id)
         if state.wasi_evidence_version and state.step not in (

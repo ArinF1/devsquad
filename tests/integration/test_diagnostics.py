@@ -1,5 +1,6 @@
 import json
 
+import pytest
 from typer.testing import CliRunner
 
 from devsquad.cli import app
@@ -68,3 +69,65 @@ def test_probe_never_prompts_or_exposes_version_diagnostics(monkeypatch):
 
     monkeypatch.setattr(process, "invoke", version)
     assert Codex(10).probe() == "0.179.0-alpha.5.1"
+
+
+def assert_error(args, message):
+    for flags in ([], ["--json"]):
+        result = CliRunner().invoke(app, [*args, *flags])
+        assert result.exit_code == 1, result.exception
+        if flags:
+            assert json.loads(result.output) == {"error": message}
+        else:
+            assert " ".join(result.output.split()) == message
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (None, "Cannot read --config. Check the file path and permissions."),
+        (b"[private", "Invalid --config. Use UTF-8 TOML and check the syntax."),
+        (b"private=\xff", "Invalid --config. Use UTF-8 TOML and check the syntax."),
+        (
+            b'private="hidden"',
+            "Invalid settings. Check --config and DEVSQUAD_ environment variables.",
+        ),
+    ],
+)
+def test_config_errors_are_actionable_and_redacted(tmp_path, content, message):
+    config = tmp_path / "private.toml"
+    if content is not None:
+        config.write_bytes(content)
+    assert_error(["doctor", "--provider", "mock", "--config", str(config)], message)
+
+
+def test_run_lookup_errors_preserve_checkpoint(tmp_path):
+    run_id = "a" * 32
+    path = tmp_path / ".devsquad" / "runs" / run_id / "state.json"
+    assert_error(
+        ["metrics", "private", "-w", str(tmp_path)],
+        "Invalid run ID. Use devsquad history in the same workspace.",
+    )
+    args = ["metrics", run_id, "-w", str(tmp_path)]
+    assert_error(args, "Run not found. Check the workspace (-w) and devsquad history.")
+    assert not path.parent.exists()
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b'{"private":')
+    assert_error(
+        args,
+        "Invalid checkpoint data. Preserve the run and check for a matching backup.",
+    )
+    assert path.read_bytes() == b'{"private":'
+
+
+def test_missing_qa_stops_before_workflow(tmp_path, monkeypatch):
+    monkeypatch.setattr("devsquad.evaluation.runner.find_spec", lambda _: None)
+    args = ["benchmark", "run", "calculator", "--mock", "-w", str(tmp_path)]
+    runner = CliRunner()
+    human = runner.invoke(app, args)
+    machine = runner.invoke(app, [*args, "--json"])
+    assert human.exit_code == machine.exit_code == 1
+    row = json.loads(machine.output)["results"][0]
+    assert row["outcome"] == "infrastructure_failure"
+    assert row["metrics"] is None and not row["checks"]
+    assert "WASI unavailable" in row["reason"]
+    assert row["reason"] in " ".join(human.output.split())

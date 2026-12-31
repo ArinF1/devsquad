@@ -10,7 +10,7 @@ Install Python 3.12+ and [uv](https://docs.astral.sh/uv/). In PowerShell, run th
 
 ```powershell
 uv sync
-uv run devsquad doctor
+uv run devsquad doctor --provider mock
 $demo = Join-Path $env:TEMP ("devsquad-" + [guid]::NewGuid())
 Copy-Item -Recurse examples/demo $demo
 uv run devsquad init --workspace $demo
@@ -21,6 +21,8 @@ uv run devsquad history -w $demo
 ```
 
 Mock mode needs no AI tools, keys or paid services. The ordinary `run --mock` command always implements the same doubling example, regardless of the request. It writes `squad_demo.py` and `tests/test_squad_demo.py` in the copy. QA checks their contents against the bundled demo and runs two real unit tests. Planning, implementation choices and review are simulated.
+
+The explicit mock check avoids probing installed provider tools. It does not check the optional WASI runtime. Even mock benchmarks require the `qa` extra. For a cached, offline setup, set `$env:UV_OFFLINE = "1"` before running uv. See [Verify a local wheel offline](docs/development.md#verify-a-local-wheel-offline) to test both installations outside the checkout.
 
 Example output, abbreviated
 

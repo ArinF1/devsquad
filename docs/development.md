@@ -36,6 +36,25 @@ uv run --extra qa pytest -q tests/unit tests/integration tests/sandbox_check.py
 
 The first WASI invocation can take over a minute while Wasmtime compiles the guest runtime. The optional dependency downloads about 123 MB alongside Wasmtime and needs additional cache space. The host can run Python 3.12 while the guest runs its packaged Python version. Check compatibility before relying on its results for your own project.
 
+## Verify a local wheel offline
+
+Run this separate [installation check](../tests/check_install.py) from a trusted checkout. Use a Python 3.12+ interpreter and a uv cache containing the build backend and locked dependencies for this platform, including QA. Stop if the build fails so you do not test a stale wheel.
+
+```powershell
+$env:UV_OFFLINE = "1"
+uv build --wheel
+if ($LASTEXITCODE -ne 0) { throw "Wheel build failed" }
+uv run --no-sync python tests/check_install.py dist/devsquad-0.1.0-py3-none-any.whl
+if ($LASTEXITCODE -ne 0) { throw "Installation check failed" }
+```
+
+The script uses uv to create two temporary environments. It installs dependencies from `uv.lock` with `--no-dev --no-install-project`, then installs the wheel with `uv pip install` and runs `uv pip check`. This checks the locked versions. Resolving dependencies independently from cached registry metadata can fail even when the exact locked files are available. If uv reports a required download, check the interpreter, platform and cache before diagnosing a packaging problem.
+
+Look for the installed package path and a pass message for each environment. The script runs the installed console scripts in fresh project directories with spaces in their names. Both check help, prompts, mock diagnostics and a five-call demo. The script approves the two fixed demo batches in these disposable projects only.
+
+- **Base** expects the calculator benchmark to exit 1 with `infrastructure_failure` and no workflow or case results. Project code never falls back to the host.
+- **QA** runs both calculator scenarios in WASI and compares the saved reports. Both pass final QA. Independent verification catches the faulty division result, so that command must exit 1.
+
 ## Trace the demo
 
 ```powershell
@@ -125,6 +144,10 @@ Follow the [approval walkthrough](../README.md#review-file-changes-before-writin
 
 | Symptom | Action |
 | --- | --- |
+| Cannot read or parse `--config` | Check the path relative to the shell's working directory, read permission, UTF-8 encoding and TOML syntax. Test with `devsquad doctor --provider mock --config file.toml --json`. |
+| Invalid settings | Compare keys, types and allowed values with the [configuration example](../README.md#configuration). Check inherited `DEVSQUAD_` variables too. The CLI withholds raw values. |
+| Invalid run ID or run not found | Run `devsquad history -w $project` in the original workspace. Use the run ID from that list. Proposals and benchmark reports have separate IDs. |
+| WASI unavailable | In the checkout use `uv run --extra qa devsquad benchmark run calculator --mock`. For an installed wheel, install the same wheel with `[qa]` in the environment containing the console script. |
 | Missing CLI or unsupported flags | Run `uv run devsquad doctor`. Install a current native executable on PATH. Windows shell wrappers are excluded. |
 | Authentication failed | Sign in with the vendor CLI outside DevSquad. Doctor checks capabilities only. |
 | Invalid structured output | Inspect the role prompt and Pydantic schema. The program discards raw provider output to avoid retaining sensitive details. |

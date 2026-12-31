@@ -48,11 +48,19 @@ def load_settings(
     *,
     require_roles: bool = False,
 ) -> Settings:
-    options = (
-        tomllib.loads(config.read_text(encoding="utf-8"), parse_float=Decimal)
-        if config
-        else {}
-    )
+    options = {}
+    if config is not None:
+        try:
+            with config.open("rb") as stream:
+                options = tomllib.load(stream, parse_float=Decimal)
+        except OSError:
+            raise SquadError(
+                "Cannot read --config. Check the file path and permissions."
+            ) from None
+        except ValueError:
+            raise SquadError(
+                "Invalid --config. Use UTF-8 TOML and check the syntax."
+            ) from None
     if require_roles:
         # Never let environment defaults fill gaps in a mixed benchmark.
         agents = options.get("agents")
@@ -69,7 +77,12 @@ def load_settings(
             )
     if max_context_bytes is not None:
         options["context_policy"] = ContextPolicy(max_bytes=max_context_bytes)
-    return Settings(**options)
+    try:
+        return Settings(**options)
+    except (ValueError, SettingsError):
+        raise SquadError(
+            "Invalid settings. Check --config and DEVSQUAD_ environment variables."
+        ) from None
 
 
 def with_limits(
