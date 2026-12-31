@@ -253,6 +253,33 @@ retries = 1
 
 `require_human_merge_approval` accepts only `true`. DevSquad has no merge command. Use `--review-changes` to control local writes independently.
 
+### Which settings apply?
+
+Use only the declared top-level TOML keys `agents`, `codex`, `workflow`, `context_policy`, `budget`, `evaluation_budget` and `pricing`. Unknown keys, including settings-library controls such as `_env_file`, are rejected before provider setup. A TOML file cannot redirect settings to another file.
+
+For new runs, an explicit TOML value wins over the corresponding `DEVSQUAD_` environment value. Other nested fields can still come from the environment, then defaults. CLI options can override the resulting limits. Supply valid settings even when overriding a value.
+
+| Command | Provider selection and limits |
+| --- | --- |
+| `doctor` | With no options, inventories tools and can probe installed CLIs. Use `--provider mock` to check only mocks. Add `--config` to validate a file too. |
+| `run` | Uses configured roles unless overridden. Limit flags apply to the workflow budget. |
+| `benchmark run` | Defaults to mock even with configured roles. Limit flags apply to the shared evaluation budget. Each task also has a workflow budget. A [mixed trial](docs/trials.md) requires all five providers in TOML. |
+| `resume` and `approve` | Reuse the saved providers and limits. Changing TOML or the environment cannot replenish the budget. |
+
+Try a mock preview in PowerShell. The workflow gets five calls and the evaluation gets nine. No workflow starts or report is saved.
+
+```powershell
+$config = New-TemporaryFile
+try {
+    Set-Content -LiteralPath $config -Encoding ascii -Value @('[budget]', 'max_calls = 5', '[evaluation_budget]', 'max_calls = 10')
+    $preview = uv run devsquad benchmark run calculator --mock --config $config.FullName --max-calls 9 --dry-run --json | ConvertFrom-Json
+    $preview.trials.workflow_budget.max_calls
+    $preview.evaluation_budget.max_calls
+} finally {
+    Remove-Item -LiteralPath $config.FullName
+}
+```
+
 ### Inspect or resume
 
 Check [checkpoint recovery](docs/checkpoints.md) for the next step, supported older formats and how to handle a partial write or inconsistent saved state.

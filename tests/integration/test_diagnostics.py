@@ -13,6 +13,7 @@ from devsquad.providers.mock import Mock
 
 
 def test_doctor_only_checks_configured_tools(tmp_path, monkeypatch):
+    monkeypatch.setenv("DEVSQUAD_AGENTS__ARCHITECT__PROVIDER", "mock")
     config = tmp_path / "agents.toml"
     config.write_text(
         '[agents.architect]\nprovider="codex"\n[agents.code_reviewer]\nprovider="codex"'
@@ -86,6 +87,23 @@ def assert_error(args, message):
     [
         (None, "Cannot read --config. Check the file path and permissions."),
         (b"[private", "Invalid --config. Use UTF-8 TOML and check the syntax."),
+        pytest.param(
+            b"budget=" + b"[" * 2000,
+            "Invalid --config. Use UTF-8 TOML and check the syntax.",
+            id="deep-array",
+        ),
+        (
+            b"budget.max_cost_usd=1e9999999999999999999999999",
+            "Invalid --config. Check numeric ranges.",
+        ),
+        (
+            b'_env_prefix="PRIVATE_"',
+            "Invalid settings. Check --config and DEVSQUAD_ environment variables.",
+        ),
+        (
+            b'workflow=["private"]',
+            "Invalid settings. Check --config and DEVSQUAD_ environment variables.",
+        ),
         (b"private=\xff", "Invalid --config. Use UTF-8 TOML and check the syntax."),
         (
             b'private="hidden"',

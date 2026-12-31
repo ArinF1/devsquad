@@ -2,7 +2,7 @@ import json
 import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Annotated
 
@@ -14,6 +14,9 @@ from devsquad.config.settings import Budget, ContextPolicy, Role, Settings
 from devsquad.errors import SquadError
 
 console = Console(markup=False, highlight=False)
+INVALID_SETTINGS = (
+    "Invalid settings. Check --config and DEVSQUAD_ environment variables."
+)
 Project = Annotated[
     Path,
     typer.Option(
@@ -57,10 +60,15 @@ def load_settings(
             raise SquadError(
                 "Cannot read --config. Check the file path and permissions."
             ) from None
-        except ValueError:
+        except InvalidOperation:
+            raise SquadError("Invalid --config. Check numeric ranges.") from None
+        except (ValueError, RecursionError):
             raise SquadError(
                 "Invalid --config. Use UTF-8 TOML and check the syntax."
             ) from None
+        # BaseSettings consumes options like _env_file before validating model fields.
+        if not options.keys() <= Settings.model_fields.keys():
+            raise SquadError(INVALID_SETTINGS)
     if require_roles:
         # Never let environment defaults fill gaps in a mixed benchmark.
         agents = options.get("agents")
@@ -80,9 +88,7 @@ def load_settings(
     try:
         return Settings(**options)
     except (ValueError, SettingsError):
-        raise SquadError(
-            "Invalid settings. Check --config and DEVSQUAD_ environment variables."
-        ) from None
+        raise SquadError(INVALID_SETTINGS) from None
 
 
 def with_limits(
