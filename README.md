@@ -67,6 +67,17 @@ uv run --extra qa devsquad benchmark history
 
 The deliberately incorrect calculator passes its own smoke test and fails independent verification. Expect exit code 1. Use `benchmark report <evaluation-id>` and `benchmark compare <first-id> <second-id>` to inspect saved results. For an ordinary workflow use `metrics <run-id> -w $demo`. All these commands support `--json`. One live Codex calculator experiment passed six independent cases. Broader reliability and Claude Code inference remain unverified.
 
+### Repeat a task offline
+
+Run two fresh calculator workflows under one ten-call limit. [Controlled trials](docs/trials.md) explains how to compare independent results, inspect missing measurements and preview a provider assignment without contacting it.
+
+```powershell
+uv run --extra qa devsquad benchmark run calculator --mock --repeat 2 --max-calls 10
+uv run devsquad benchmark run calculator --mixed --config examples/providers.toml --dry-run
+```
+
+Keep `--dry-run` on the second command for offline use. Executing a mixed trial sends data to both providers and may incur charges.
+
 ## Inspect request sizes
 
 [Context efficiency](docs/context-efficiency.md) explains how to distinguish application prompt bytes from provider token usage. [Per-ticket planning](docs/context-efficiency.md#ticket-planning-measurements) increased the five standard mock tasks from 66,886 to 80,882 bytes across the same 25 calls. Live quality and cost effects are unknown.
@@ -275,6 +286,6 @@ A successful `reject` command exits with 0 and marks the run `REJECTED`. Resumin
 
 Read the [architecture walkthrough](docs/architecture.md) and [development guide](docs/development.md). For a contribution, reproduce the issue with a deterministic test, implement the smallest change that solves it, run pytest, Ruff and mypy, and include the results in your pull request.
 
-**Roadmap** includes broader opt-in provider validation, repeated benchmark trials and stronger test evidence. MCP access, Jira and GitHub integrations are future work.
+**Roadmap** includes broader opt-in provider validation and stronger test evidence. MCP access, Jira and GitHub integrations are future work.
 
 [MIT license](LICENSE)

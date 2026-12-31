@@ -31,9 +31,10 @@ from devsquad.evaluation.large_workspace import LARGE_WORKSPACE
 from devsquad.evaluation.metrics import EvidenceCounts, measure
 from devsquad.evaluation.multi_module import MULTI_MODULE
 from devsquad.evaluation.regression import REGRESSION
-from devsquad.evaluation.runner import evaluate
+from devsquad.evaluation.runner import evaluate, task_metadata
 from devsquad.evaluation.scoring import Evaluation, Outcome, compare
-from devsquad.evaluation.storage import EvaluationStore
+from devsquad.evaluation.storage import EvaluationStore, source_revision
+from devsquad.evaluation.trials import MAX_REPETITIONS, Selection, configuration
 from devsquad.models.telemetry import AgentCall
 from devsquad.orchestration.storage import Store
 from devsquad.tools.workspace import Workspace
@@ -216,7 +217,7 @@ def show_efficiency(report: Evaluation) -> None:
     }
     for result in report.results:
         if result.metrics and result.metrics.usage:
-            rows[result.benchmark] = result.metrics.usage.total
+            rows[result.label] = result.metrics.usage.total
     show_usage(rows, report.budget)
     console.print(
         f"Bytes/task {available(data.bytes_per_task)} | Bytes/success {available(data.bytes_per_success)} | "
@@ -230,6 +231,8 @@ def label(report: Evaluation) -> str:
         if report.simulated
         else f"LIVE ({report.provider})"
     )
+    if report.trials:
+        mode += f" | {report.trials.repetitions} rounds"
     if report.context_policy:
         policy = report.context_policy
         return f"{mode} | context v{policy.version}, {policy.max_bytes} bytes"
@@ -278,11 +281,42 @@ def evidence_summary(e: EvidenceCounts) -> str:
     return " | ".join(parts)
 
 
+def show_trials(report: Evaluation) -> None:
+    plan = report.trials
+    if not plan:
+        return
+    console.print(
+        f"{plan.repetitions} rounds | "
+        + ", ".join(f"{r}={p}" for r, p in plan.providers.items())
+    )
+    if plan.codex:
+        console.print(
+            "Codex requested",
+            plan.codex.model or "default",
+            "| Effort",
+            plan.codex.reasoning_effort or "default",
+        )
+    for name, stats in (report.summary.by_task or {}).items():
+        times = stats.workflow_seconds
+        console.print(
+            f"{name} | Attempted {stats.attempted}/{plan.repetitions} | Independently checked {stats.verified} | "
+            f"Success {percent(stats.success.mean)} | First attempt {percent(stats.first_attempt_success_rate)}\n"
+            f"Cases {stats.cases_passed}/{stats.cases_checked} | Criteria {stats.criteria_met}/{stats.criteria_checked} | "
+            f"Last QA passed {stats.final_qa_passes} | Weak passes {available(stats.weak_passes)} across {stats.evidence_reports} evidence reports\n"
+            f"Workflow mean {seconds(times.mean)} (n={times.measured}) | Sample variance (s²) {available(times.sample_variance)} | "
+            f"Mean revisions {available(stats.revisions.mean)} | Mean retries {available(stats.retries.mean)}",
+        )
+        console.print(
+            ", ".join(f"{outcome} {count}" for outcome, count in stats.outcomes.items())
+        )
+
+
 def display(report: Evaluation, json_output: bool) -> None:
     if json_output:
         typer.echo(report.model_dump_json())
         return
     console.print(report.id, label(report), style="bold")
+    show_trials(report)
     table = Table(
         "Task",
         "Outcome",
@@ -300,7 +334,7 @@ def display(report: Evaluation, json_output: bool) -> None:
             [i.qa_seconds for i in result.metrics.inspections] if result.metrics else []
         )
         table.add_row(
-            f"{result.benchmark} v{result.version}",
+            f"{result.label} v{result.version}",
             result.outcome,
             f"{passed}/{result.expected_cases}"
             if result.criteria_met is not None
@@ -315,21 +349,21 @@ def display(report: Evaluation, json_output: bool) -> None:
             seconds(result.verification_seconds),
         )
         if result.reason:
-            notes.append(f"{result.benchmark} | {result.reason}")
+            notes.append(f"{result.label} | {result.reason}")
         if result.metrics:
             for item in result.metrics.inspections:
                 if item.evidence:
                     notes.append(
-                        f"{result.benchmark} {item.ticket} r{item.cycle} | {evidence_summary(item.evidence)}"
+                        f"{result.label} {item.ticket} r{item.cycle} | {evidence_summary(item.evidence)}"
                     )
         for index, probe in enumerate(result.probes, 1):
             notes.append(
-                f"{result.benchmark} variant {index} | {probe.outcome} {probe.reason or ''} | {seconds(probe.seconds)}"
+                f"{result.label} variant {index} | {probe.outcome} {probe.reason or ''} | {seconds(probe.seconds)}"
             )
         for check in result.checks:
             if check.outcome != "passed":
                 notes.append(
-                    f"{result.benchmark} | {check.criterion} #{check.case} | {check.outcome}"
+                    f"{result.label} | {check.criterion} #{check.case} | {check.outcome}"
                 )
     console.print(table)
     if any(r.metrics for r in report.results):
@@ -340,7 +374,7 @@ def display(report: Evaluation, json_output: bool) -> None:
             data = result.metrics
             if data:
                 stats.add_row(
-                    result.benchmark,
+                    result.label,
                     f"{data.tickets_completed}/{data.tickets}",
                     str(data.revisions),
                     *[
@@ -381,6 +415,26 @@ def run_benchmarks(
         ProviderName | None,
         typer.Option(help="Override offline mock. Live providers may incur charges."),
     ] = None,
+    mixed: Annotated[
+        bool,
+        typer.Option(
+            "--mixed",
+            help="Use both live providers as assigned in --config. May incur charges.",
+        ),
+    ] = False,
+    repeat: Annotated[
+        int | None,
+        typer.Option(
+            help=f"Run 1 to {MAX_REPETITIONS} rounds with a shared evaluation budget."
+        ),
+    ] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option(
+            "--dry-run",
+            help="Preview effective trial settings offline without probing providers.",
+        ),
+    ] = False,
     scenario: Literal["standard", "incorrect"] = "standard",
     config: Path | None = None,
     max_calls: MaxCalls = None,
@@ -393,8 +447,10 @@ def run_benchmarks(
 ) -> None:
     """Run one named task or a suite (default original). Limits apply to the evaluation."""
     with handle_errors(json_output):
-        if mock and provider:
-            raise SquadError("Choose --mock or --provider")
+        if repeat is not None and not 1 <= repeat <= MAX_REPETITIONS:
+            raise SquadError(f"Choose between 1 and {MAX_REPETITIONS} repetitions")
+        if sum((mock, provider is not None, mixed)) > 1:
+            raise SquadError("Choose one of --mock, --provider or --mixed")
         if task is not None:
             if suite is not None:
                 raise SquadError("Choose a task or --suite")
@@ -410,18 +466,60 @@ def run_benchmarks(
             tasks = [catalog[task]]
         else:
             tasks = list(SUITES[suite or "original"].values())
-        store = EvaluationStore(workspace)
-        selected = provider or ProviderName.MOCK
+        selected: Selection = "mixed" if mixed else provider or ProviderName.MOCK
 
         def progress(name: str) -> None:
             if not json_output:
                 console.print(f"Running {name} with {selected} ...")
 
-        settings = load_settings(config, max_context_bytes)
+        settings = load_settings(config, max_context_bytes, require_roles=mixed)
         settings.evaluation_budget = with_limits(
             settings.evaluation_budget, max_calls, max_tokens, max_cost_usd, max_seconds
         )
-        report = evaluate(tasks, selected, scenario, progress, settings)
+        if dry_run:
+            plan = configuration(
+                settings, selected, scenario, repeat if repeat is not None else 1
+            )
+            preview = {
+                "dry_run": True,
+                "provider": selected,
+                "simulated": selected == ProviderName.MOCK,
+                "missing_trial_limits": plan.missing_limits(settings.evaluation_budget)
+                if mixed or repeat is not None
+                else [],
+                "active_codex_prices": sum(
+                    price.provider == ProviderName.CODEX
+                    and price.active
+                    and (not plan.codex.model or price.model == plan.codex.model)
+                    for price in settings.pricing
+                )
+                if plan.codex
+                else None,
+                "source_revision": source_revision(),
+                "scenario": scenario,
+                "trials": plan.model_dump(mode="json"),
+                "context_policy": settings.context_policy.model_dump()
+                if settings.context_policy
+                else None,
+                "evaluation_budget": settings.evaluation_budget.model_dump(mode="json"),
+                "tasks": [
+                    task_metadata(t).model_dump(
+                        mode="json",
+                        include={
+                            "benchmark",
+                            "version",
+                            "definition_digest",
+                            "workflow",
+                            "case_timeout_seconds",
+                        },
+                    )
+                    for t in tasks
+                ],
+            }
+            typer.echo(json.dumps(preview, indent=None if json_output else 2))
+            return
+        store = EvaluationStore(workspace)
+        report = evaluate(tasks, selected, scenario, progress, settings, repeat=repeat)
         store.save(report)
         display(report, json_output)
         if any(result.outcome != Outcome.SUCCESS for result in report.results):
@@ -497,6 +595,7 @@ def comparison(
                 "first attempt",
                 percent(item.summary.first_attempt_success_rate),
             )
+            show_trials(item)
             show_efficiency(item)
         if a.simulated != b.simulated:
             console.print(
@@ -505,15 +604,20 @@ def comparison(
         sizes = Table("Benchmark", "Bytes A", "Bytes B", "B minus A", "Change")
         table = Table("Benchmark", "Same definition", "A", "Time A", "B", "Time B")
         for row in rows:
+            task = (
+                f"{row.benchmark} #{row.repetition}"
+                if row.repetition
+                else row.benchmark
+            )
             sizes.add_row(
-                row.benchmark,
+                task,
                 available(row.first_bytes),
                 available(row.second_bytes),
                 available(row.byte_change),
                 percent(row.relative_byte_change),
             )
             table.add_row(
-                row.benchmark,
+                task,
                 "yes" if row.same_definition else "no",
                 row.first or "-",
                 seconds(row.first_seconds),

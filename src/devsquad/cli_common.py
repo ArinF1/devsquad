@@ -10,7 +10,7 @@ import typer
 from pydantic_settings import SettingsError
 from rich.console import Console
 
-from devsquad.config.settings import Budget, ContextPolicy, Settings
+from devsquad.config.settings import Budget, ContextPolicy, Role, Settings
 from devsquad.errors import SquadError
 
 console = Console(markup=False, highlight=False)
@@ -43,13 +43,30 @@ MaxContextBytes = Annotated[
 
 
 def load_settings(
-    config: Path | None, max_context_bytes: int | None = None
+    config: Path | None,
+    max_context_bytes: int | None = None,
+    *,
+    require_roles: bool = False,
 ) -> Settings:
     options = (
         tomllib.loads(config.read_text(encoding="utf-8"), parse_float=Decimal)
         if config
         else {}
     )
+    if require_roles:
+        # Never let environment defaults fill gaps in a mixed benchmark.
+        agents = options.get("agents")
+        if (
+            not isinstance(agents, dict)
+            or set(agents) != set(Role)
+            or any(
+                not isinstance(agent, dict) or "provider" not in agent
+                for agent in agents.values()
+            )
+        ):
+            raise SquadError(
+                "--mixed requires explicit providers for all five roles in --config"
+            )
     if max_context_bytes is not None:
         options["context_policy"] = ContextPolicy(max_bytes=max_context_bytes)
     return Settings(**options)

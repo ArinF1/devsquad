@@ -76,6 +76,10 @@ uv run --extra qa pytest -v tests/sandbox_check.py -k package
 
 Follow [the evaluation guide](evaluation.md) to compare a working and a faulty calculator. Start with `tests/integration/test_benchmark.py` for controlled failures, then `tests/sandbox_check.py` for real WASI execution. When changing a task contract, update its version, cases and mock examples together. Confirm that the deliberately faulty version still completes the graph and fails independent verification.
 
+## Trace a repeated trial
+
+Follow the [offline walkthrough](trials.md). Compare `benchmark run calculator --mock --repeat 2 --max-calls 10` with a nine-call limit. Inspect the final reservation and the missing inspection. Read [trial tests](../tests/integration/test_trials.py), [the runner](../src/devsquad/evaluation/runner.py), [grouped statistics](../src/devsquad/evaluation/trials.py) and [report checks](../src/devsquad/evaluation/storage.py). The mixed test replaces both CLI probes and generation with synthetic data before invoking the command.
+
 ## Trace a budget stop
 
 Follow the [offline telemetry walkthrough](provider-telemetry.md#try-it-without-inference). Inspect `tests/unit/test_telemetry.py` for synthetic CLI envelopes and cache arithmetic. Follow one reservation in `tests/integration/test_budgets.py` through `agents/base.py`, `budgets.py` and the checkpoint callback in `orchestration/graph.py`. The hard-crash test restores the bytes represented by the in-flight checkpoint. A normal exception would run cleanup and save a different state. The benchmark integration tests cover a shared evaluation limit and legacy summaries.

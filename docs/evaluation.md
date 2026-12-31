@@ -24,6 +24,8 @@ For a single task, use `uv run --extra qa devsquad benchmark run calculator --mo
 
 By default the benchmark provider is mock, even if ordinary workflow settings select live agents. `--workspace` or `-w` chooses an existing **report directory** for run, history, report and compare. Its project files never become the benchmark workspace.
 
+Use [controlled trials](trials.md) to repeat one task or a full suite with a shared budget. `--repeat` or `--mixed` selects evaluation schema 4. Each result carries a one-based repetition, and `summary.by_task` groups observations across rounds. Ordinary evaluations still write schema 3.
+
 ## What is measured
 
 Each [benchmark contract](../src/devsquad/evaluation/benchmarks.py) defines an ID, version, difficulty, description, request, target module, optional initial sources, workflow limits and acceptance criteria. Each criterion has one or more independent test cases. A case specifies a function, JSON arguments and an expected JSON result.
@@ -168,7 +170,7 @@ Calls record roles, ticket and revision context, outcome sequences and optional 
 
 ## Read resource efficiency
 
-[Provider telemetry](provider-telemetry.md) defines token normalization, Decimal estimates, coverage counts and limits. `benchmark run --max-calls 6 --mock` shares six calls across the entire suite. Use `[budget]` in a trusted TOML file for per-workflow limits and `[evaluation_budget]` for the whole evaluation. The benchmark consumes those settings and optional pricing from `--config`. Only `--provider` can select live benchmark agents.
+[Provider telemetry](provider-telemetry.md) defines token normalization, Decimal estimates, coverage counts and limits. `benchmark run --max-calls 6 --mock` shares six calls across the entire suite. Use `[budget]` in a trusted TOML file for per-workflow limits and `[evaluation_budget]` for the whole evaluation. The benchmark consumes those settings and optional pricing from `--config`. Selecting live agents requires `--provider` for one provider or `--mixed` with a complete role assignment for both.
 
 Reports from version 2 onward include evaluation duration, balance and optional `summary.efficiency`. Provider success is the fraction of attempts with valid accepted responses. Retry overhead counts attempts after the first within each invocation. Budget exhaustion frequency counts tasks stopped by a limit over non-skipped tasks, including tasks blocked before setup. Unavailable measurements have their own outcome. All of these measures are secondary to independent verification.
 

@@ -121,7 +121,7 @@ max_calls = 25
 max_seconds = 600
 ```
 
-`[budget]` applies to each workflow, including each benchmark workflow. `[evaluation_budget]` spans all selected tasks. Environment examples include `DEVSQUAD_BUDGET__MAX_TOKENS` and `DEVSQUAD_EVALUATION_BUDGET__MAX_CALLS`. Explicit TOML fields override environment settings. CLI flags override their respective scope, workflow for `run` and evaluation for `benchmark run`. The benchmark still controls role selection via its explicit provider option and uses the task's fixed retry, revision and timeout settings.
+`[budget]` applies to each workflow, including each benchmark workflow. `[evaluation_budget]` spans all selected tasks and repetitions. Environment examples include `DEVSQUAD_BUDGET__MAX_TOKENS` and `DEVSQUAD_EVALUATION_BUDGET__MAX_CALLS`. Explicit TOML fields override environment settings. CLI flags override their respective scope, workflow for `run` and evaluation for `benchmark run`. The benchmark uses the task's fixed retry, revision and timeout settings. See [controlled trials](trials.md) for explicit provider selection and required limits on live trials.
 
 | Flag | TOML key | Enforcement |
 | --- | --- | --- |

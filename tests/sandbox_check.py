@@ -188,6 +188,7 @@ def test_large_workspaces_preserve_evidence_and_detect_regressions(monkeypatch):
         assert "Straße" not in prompt and "STRASSE" not in prompt
         if request.role != Role.PRODUCT:
             paths = set(request.context.repository)
+            assert task.filename in paths
             # Observe after selection. Never pass grading dependencies to the selector.
             evidence = task.targets | {"tests/test_existing.py"}
             assert len(evidence) == 7
@@ -252,6 +253,30 @@ def test_large_workspaces_preserve_evidence_and_detect_regressions(monkeypatch):
                             call.role
                         ].prompt.context_bytes
                     )
+
+
+def test_repeated_calculator_uses_independent_guests_and_one_budget(tmp_path):
+    from devsquad.config.settings import Budget, Settings
+    from devsquad.evaluation.benchmarks import BENCHMARKS
+    from devsquad.evaluation.runner import evaluate
+    from devsquad.evaluation.storage import EvaluationStore
+
+    report = evaluate(
+        [BENCHMARKS["calculator"]],
+        scenario="incorrect",
+        repeat=3,
+        settings=Settings(evaluation_budget=Budget(max_calls=10)),
+    )
+    store = EvaluationStore(tmp_path)
+    store.save(report)
+    first, second, blocked = store.load(report.id).results
+    assert first.metrics.run_id != second.metrics.run_id
+    assert first.checks == second.checks and first.source_digest == second.source_digest
+    assert blocked.outcome == "budget_exhausted" and blocked.metrics is None
+    stats = report.summary.by_task["calculator"]
+    assert stats.verified == stats.final_qa_passes == 2
+    assert stats.cases_passed == 10 and stats.cases_checked == 12
+    assert stats.outcomes == {"incorrect": 2, "budget_exhausted": 1}
 
 
 def test_wasi_runs_tests_omitted_from_both_inspectors(tmp_path):

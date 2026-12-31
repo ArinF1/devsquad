@@ -24,6 +24,7 @@ from .metrics import measure
 from .mutation import probe
 from .scoring import Evaluation, Outcome, Result, score, summarize, workflow_outcome
 from .storage import source_revision
+from .trials import Selection, configuration
 from .verification import verify
 
 
@@ -31,7 +32,7 @@ def _run_task(
     task: Benchmark,
     result: Result,
     root: Path,
-    provider: ProviderName,
+    provider: Selection,
     incorrect: bool,
     settings: Settings,
     meter: Meter,
@@ -59,7 +60,7 @@ def _run_task(
     state = runner.start(
         task.feature,
         settings.model_copy(update={"workflow": task.workflow}),
-        provider,
+        None if provider == "mixed" else provider,
         allow_edits=True,
     )
     result.metrics = measure(state)
@@ -94,41 +95,54 @@ def _run_task(
         )
 
 
+def task_metadata(task: Benchmark) -> Result:
+    return Result(
+        benchmark=task.id,
+        version=task.version,
+        definition_digest=hashlib.sha256(task.model_dump_json().encode()).hexdigest(),
+        workflow=task.workflow,
+        case_timeout_seconds=task.case_timeout_seconds,
+        criteria=len(task.criteria),
+        expected_cases=sum(len(c.cases) for c in task.criteria),
+    )
+
+
 def evaluate(
     tasks: list[Benchmark],
-    provider: ProviderName = ProviderName.MOCK,
+    provider: Selection = ProviderName.MOCK,
     scenario: Literal["standard", "incorrect"] = "standard",
     progress: Callable[[str], None] = lambda _: None,
     settings: Settings | None = None,
+    *,
+    repeat: int | None = None,
 ) -> Evaluation:
-    if scenario == "incorrect" and provider != ProviderName.MOCK:
-        raise SquadError("The incorrect scenario requires mock providers")
-    settings = settings or Settings()
+    settings = (settings or Settings()).model_copy(deep=True)
+    plan = configuration(
+        settings, provider, scenario, repeat if repeat is not None else 1
+    )
+    trials = repeat is not None or provider == "mixed"
+    if trials and (missing := plan.missing_limits(settings.evaluation_budget)):
+        raise SquadError("Missing live trial evaluation limits " + ", ".join(missing))
+    if not tasks or len({task.id for task in tasks}) != len(tasks):
+        raise SquadError("Choose distinct benchmarks")
+    tasks = [task.model_copy(deep=True) for task in tasks]
     meter = Meter("evaluation", settings.evaluation_budget)
     started = datetime.now(UTC)
     revision = source_revision()
     results = []
-    interrupted = False
-    for task in tasks:
-        result = Result(
-            benchmark=task.id,
-            version=task.version,
-            definition_digest=hashlib.sha256(
-                task.model_dump_json().encode()
-            ).hexdigest(),
-            workflow=task.workflow,
-            case_timeout_seconds=task.case_timeout_seconds,
-            criteria=len(task.criteria),
-            expected_cases=sum(len(c.cases) for c in task.criteria),
-        )
+    stop = None
+    for index, task in enumerate(tasks * plan.repetitions):
+        result = task_metadata(task)
+        if trials:
+            result.repetition = 1 + index // len(tasks)
         results.append(result)
-        if interrupted:
-            result.reason = "Earlier task interrupted"
+        if stop:
+            result.reason = stop
             continue
         result.started_at = datetime.now(UTC)
         try:
             meter.check(before=True)
-            progress(task.id)
+            progress(result.label)
             with TemporaryDirectory(prefix="devsquad-") as directory:
                 _run_task(
                     task,
@@ -149,11 +163,16 @@ def evaluate(
             result.reason = "Could not prepare, execute or verify the task"
             result.outcome = Outcome.INFRASTRUCTURE
         result.finished_at = datetime.now(UTC)
-        interrupted = result.outcome == Outcome.SKIPPED
+        if result.outcome == Outcome.SKIPPED:
+            stop = "Earlier task interrupted"
+        elif trials and result.outcome not in (Outcome.SUCCESS, Outcome.INCORRECT):
+            stop = f"Stopped after {result.outcome}"
 
     duration = meter.elapsed
+    version: Literal[3, 4] = 4 if trials else 3
     return Evaluation(
-        schema_version=3,
+        schema_version=version,
+        trials=plan if trials else None,
         context_policy=settings.context_policy,
         budget=balance(meter.limits, totals(meter.calls), duration),
         duration_seconds=duration,
@@ -164,5 +183,5 @@ def evaluate(
         finished_at=datetime.now(UTC),
         source_revision=revision,
         results=results,
-        summary=summarize(results, duration_seconds=duration),
+        summary=summarize(results, version=version, duration_seconds=duration),
     )

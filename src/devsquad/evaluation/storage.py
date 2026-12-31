@@ -5,7 +5,7 @@ import subprocess
 from pathlib import Path
 
 from devsquad.budgets import balance
-from devsquad.config.settings import Role
+from devsquad.config.settings import ProviderName, Role
 from devsquad.errors import ProviderError, WorkspaceError
 from devsquad.orchestration.storage import Store
 from devsquad.providers.process import executable
@@ -65,6 +65,88 @@ def source_revision() -> str | None:
     )
 
 
+def _check_trials(report: Evaluation) -> None:
+    plan = report.trials
+    if report.schema_version < 4:
+        if (
+            plan
+            or report.provider == "mixed"
+            or any(r.repetition is not None for r in report.results)
+            or len({r.benchmark for r in report.results}) != len(report.results)
+        ):
+            raise WorkspaceError("Invalid evaluation metadata")
+        return
+    if (
+        not plan
+        or not report.results
+        or not report.budget
+        or report.duration_seconds is None
+    ):
+        raise WorkspaceError("Missing trial settings")
+    providers = set(plan.providers.values())
+    expected = (
+        {ProviderName.CODEX, ProviderName.CLAUDE}
+        if report.provider == "mixed"
+        else {report.provider}
+    )
+    if (
+        set(plan.providers) != set(Role)
+        or providers != expected
+        or (plan.codex is not None) != (ProviderName.CODEX in providers)
+        or (report.scenario == "incorrect" and not report.simulated)
+    ):
+        raise WorkspaceError("Inconsistent trial providers")
+    tasks = [r for r in report.results if r.repetition == 1]
+    if len(tasks) * plan.repetitions != len(report.results) or len(
+        {r.benchmark for r in tasks}
+    ) != len(tasks):
+        raise WorkspaceError("Invalid trial count")
+    seen = set()
+    stopped = False
+    for index, result in enumerate(report.results):
+        round_index, task_index = divmod(index, len(tasks))
+        original = tasks[task_index]
+        if (
+            result.repetition != round_index + 1
+            or result.benchmark != original.benchmark
+            or result.version != original.version
+            or result.definition_digest != original.definition_digest
+            or result.workflow != original.workflow
+            or result.case_timeout_seconds != original.case_timeout_seconds
+            or result.criteria != original.criteria
+            or result.expected_cases != original.expected_cases
+        ):
+            raise WorkspaceError("Inconsistent trial definition or order")
+        if stopped and (
+            result.started_at or result.metrics or result.outcome != Outcome.SKIPPED
+        ):
+            raise WorkspaceError("Trial continued after a stop")
+        stopped = result.outcome not in (Outcome.SUCCESS, Outcome.INCORRECT)
+        if not (metrics := result.metrics):
+            continue
+        if (
+            metrics.run_id in seen
+            or metrics.providers != plan.providers
+            or metrics.simulated != report.simulated
+            or not metrics.budget
+            or metrics.budget.limits != plan.workflow_budget
+        ):
+            raise WorkspaceError("Inconsistent trial workflow")
+        seen.add(metrics.run_id)
+        for call in metrics.agent_calls or []:
+            provider = plan.providers[call.role]
+            requested = plan.codex if provider == ProviderName.CODEX else None
+            if any(
+                u
+                and (
+                    u.provider != provider
+                    or (u.source == "synthetic" and not report.simulated)
+                )
+                for u in call.usage
+            ) or any(t and t.requested != requested for t in call.traces):
+                raise WorkspaceError("Inconsistent trial attribution")
+
+
 class EvaluationStore:
     def __init__(self, root: Path):
         self.store = Store(Workspace(root))
@@ -96,9 +178,9 @@ class EvaluationStore:
                 duration_seconds=report.duration_seconds,
             )
             or report.simulated != (report.provider == "mock")
-            or len({r.benchmark for r in report.results}) != len(report.results)
         ):
             raise WorkspaceError("Invalid evaluation metadata")
+        _check_trials(report)
         efficiency = report.summary.efficiency
         if efficiency and (
             report.budget is None
